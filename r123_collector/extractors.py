@@ -90,13 +90,22 @@ OFFICE_ENTITY_RE = re.compile(
     re.IGNORECASE,
 )
 DIRECT_OWNER_RE = re.compile(
-    r"\b(?:pemilik\s+langsung|owner\s+langsung|milik\s+sendiri|milik\s+pribadi|"
+    r"\b(?:pemilik\s+langsung|langsung\s+pemilik|owner\s+langsung|milik\s+sendiri|milik\s+pribadi|"
     r"tanpa\s+(?:agen|perantara|calo|makelar)|bukan\s+(?:agen|perantara|makelar)|"
     r"(?:tidak|tdk|ga|gak|nggak)\s+melayani\s+(?:makelar|perantara|agen|calo)|"
     r"khusus\s+peminat\s+langsung|peminat\s+langsung\s+saja|"
-    r"(?:di\s*)?jual\s+(?:cepat\s+)?(?:rumah|tanah|kost|kos-kosan|ruko|apartemen)\s+(?:pribadi|saya|sendiri)|"
-    r"rumah\s+pribadi\s+(?:saya|sendiri|dijual)|"
+    r"(?:di\s*)?jual\s+(?:cepat\s+)?(?:rumah|tanah|kost|kos-kosan|ruko|apartemen)\s+(?:pribadi|keluarga|saya|sendiri)|"
+    r"bantuin\s+(?:aku|saya)\s+jual|"
+    r"rumah\s+(?:pribadi|keluarga)\s+(?:saya|sendiri|dijual)|"
+    r"a\.?n\.?\s+(?:sendiri|pribadi)|"
     r"atas\s+nama\s+(?:sendiri|saya|sy)(?:\s+pribadi)?)\b",
+    re.IGNORECASE,
+)
+NON_PROPERTY_AUTHOR_RE = re.compile(
+    r"\b(?:bright\s+gas|elpiji|lpg|galon|sembako|rengginang|katering|catering|bakso|soto|"
+    r"ayam\s+(?:potong|kampung|geprek|broiler|bakar|goreng)|penjual\s+ayam|warung|kedai|"
+    r"bakery|laundry|barbershop|salon|bengkel|jual\s+(?:motor|mobil)|rental\s+mobil|"
+    r"counter\s+hp|pulsa|gorden|kanopi|mebel|furniture|olshop|rooms)\b",
     re.IGNORECASE,
 )
 VENDOR_RE = re.compile(
@@ -107,7 +116,7 @@ VENDOR_RE = re.compile(
     r"gorden|kanopi|pagar\s+besi|kitchen\s+set|wallpaper\s+dinding|plafon\s+pvc|"
     r"transit\s*/?\s*per\s*jam|sewa\s+(?:per\s*jam|harian\s*/?\s*mingguan|transit)|"
     r"pinjaman\s+online|kredit\s+hp|pijat\s+panggilan)\b|"
-    r"\bper\s*jam\b[^\n]{0,40}\bharian\b",
+    r"\bper\s*jam\b[^\n]{0,40}\bharian\b|\bharian\b[^\n]{0,30}\btransit\b",
     re.IGNORECASE,
 )
 AGENT_SERVICE_RE = re.compile(
@@ -279,7 +288,7 @@ def classify_business_role(author: str, text: str) -> dict[str, Any]:
             "needs_review": False,
         }
 
-    if VENDOR_RE.search(combined):
+    if VENDOR_RE.search(combined) or (NON_PROPERTY_AUTHOR_RE.search(author_clean) and not AUTHOR_ROLE_RE.search(author_clean)):
         return {
             "role_class": "vendor",
             "identity_quality": "rejected",

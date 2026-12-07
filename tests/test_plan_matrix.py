@@ -127,6 +127,30 @@ def test_role_classification_and_unknown_dates() -> None:
     )
     assert group_hdr_listing["identity_quality"] != "verified"
 
+    gas_shop = classify_business_role(
+        "Agen Bright Gas Jakarta",
+        "Bismillah... Bantuin aku jual rumah keluarga yaa kaak Dijual Rumah 2 Lantai Rp 2,5 M.",
+    )
+    assert gas_shop["identity_quality"] == "rejected"
+
+    chicken_shop = classify_business_role(
+        "Penjual Ayam Potong Segar",
+        "Dijual rumah cepat LT 80 SHM 450jt.",
+    )
+    assert chicken_shop["identity_quality"] == "rejected"
+
+    transit_rev = classify_business_role(
+        "Icha Rooms",
+        "Apartemen Green Lake View Mulai dari: harian, Transit, mingguan.",
+    )
+    assert transit_rev["identity_quality"] == "rejected"
+
+    owner_an = classify_business_role(
+        "Dhika Nos",
+        "Dijual cepat rumah Minimalis LT 50 LB 45 Sertifikat AJB a.n Sendiri.",
+    )
+    assert owner_an["role_class"] == "direct_owner" and owner_an["identity_quality"] == "rejected"
+
     pub_at, raw, prec = parse_observed_date("tanggal tidak jelas")
     assert pub_at is None and raw == "tanggal tidak jelas" and prec == "unknown"
 
