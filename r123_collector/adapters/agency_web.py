@@ -460,6 +460,39 @@ def _parse_harcourts_profile_html(soup: BeautifulSoup, page_url: str) -> list[di
     ]
 
 
+def _parse_gadingpro_profile_html(soup: BeautifulSoup, page_url: str) -> list[dict[str, Any]]:
+    for tag in soup.select("header, footer, nav"):
+        tag.decompose()
+    h1 = soup.select_one("h1, h2")
+    name = h1.get_text(" ", strip=True) if h1 else ""
+    if not name:
+        return []
+    raw_text = _scrub_hotlines_from_text(soup.get_text("\n", strip=True))
+    links = _filter_links_against_hotlines(
+        [
+            {"text": a.get_text(" ", strip=True), "url": urljoin(page_url, a.get("href", ""))}
+            for a in soup.select('a[href^="tel:"], a[href*="wa.me"], a[href*="whatsapp.com"], a[href^="mailto:"]')
+            if a.get("href")
+        ]
+    )
+    m_lst = re.search(r"(\d+)\s*listing", raw_text, re.I)
+    listing_count = int(m_lst.group(1)) if m_lst else None
+    slug = page_url.rstrip("/").split("/")[-1]
+    text = f"Saya agen properti GadingPro Surabaya. Wilayah: Surabaya. Dijual dan disewakan properti.\n{raw_text[:2500]}"
+    return [
+        {
+            "author": name,
+            "author_platform_id": f"gadingpro_sby:{slug}",
+            "profile_url": page_url,
+            "post_url": page_url,
+            "published_at_raw": "",
+            "text": text,
+            "links": links[:10],
+            "declared_listing_count": listing_count,
+        }
+    ]
+
+
 def parse_agency_directory_html(html: str, page_url: str) -> dict[str, Any]:
     """Deterministically parse public agency/agent directory HTML (site-specific + generic fallback)."""
     host = urlparse(page_url).netloc.lower()
@@ -484,6 +517,8 @@ def parse_agency_directory_html(html: str, page_url: str) -> dict[str, Any]:
         messages = _parse_galaxy_profile_html(soup, page_url)
     elif "harcourts.co.id" in host and "/agent/" in path:
         messages = _parse_harcourts_profile_html(soup, page_url)
+    elif "gadingprosurabaya.com" in host and "/agents/" in path:
+        messages = _parse_gadingpro_profile_html(soup, page_url)
     else:
         cards = soup.select(".agent-card, .listing-card, article, [data-agent-card]")
         if cards:
