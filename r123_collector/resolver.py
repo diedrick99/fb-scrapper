@@ -349,16 +349,22 @@ class EntityResolver:
                     (ag_id, ag_net, ag_branch, now),
                 )
                 ag_row = conn.execute(
-                    "SELECT agency_id FROM agency WHERE network_name = ? AND branch_name = ?",
-                    (ag_net, ag_branch),
+                    """
+                    SELECT agency_id FROM agency
+                    WHERE agency_id = ?
+                       OR (lower(network_name) = lower(?) AND lower(branch_name) = lower(?))
+                    LIMIT 1
+                    """,
+                    (ag_id, ag_net, ag_branch),
                 ).fetchone()
+                resolved_ag_id = str(ag_row["agency_id"]) if ag_row else ag_id
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO entity_agency_claim (
                         claim_id, entity_id, agency_id, role_label, evidence_observation_id, observed_at
                     ) VALUES (?, ?, ?, 'observed_affiliation', ?, ?)
                     """,
-                    (f"eac_{uuid.uuid4().hex[:12]}", entity_id, ag_row["agency_id"], observation_id, now),
+                    (f"eac_{uuid.uuid4().hex[:12]}", entity_id, resolved_ag_id, observation_id, now),
                 )
 
             if not signals.get("primary_property_type") and not signals.get("price_idr"):
