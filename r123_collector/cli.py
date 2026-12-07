@@ -128,6 +128,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("status", parents=[common], help="Show funnel metrics, queue counts, shared contacts, and index age.")
 
+    p_cmp = sub.add_parser("compare", parents=[common], help="Compare all unique scraped phones against the R123 SHA-256 index.")
+    p_cmp.add_argument(
+        "--bucket",
+        default="all",
+        choices=["all", "not_in_r123_ready", "not_in_r123_review", "known_in_r123", "shared_business_contact"],
+    )
+    p_cmp.add_argument("--limit", type=int, default=200)
+
     p_rev = sub.add_parser("review", parents=[common], help="List or decide human review tasks.")
     rev_sub = p_rev.add_subparsers(dest="review_cmd", required=True)
     rev_sub.add_parser("list", parents=[common], help="List pending human review tasks.")
@@ -254,6 +262,77 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "status":
         _emit(db.get_metrics_snapshot(), args.as_json)
+        return EXIT_OK
+
+    if args.command == "compare":
+        with db.connect() as conn:
+            active_idx = conn.execute(
+                "SELECT version_id, source_name, checked_at, distinct_hashes, scope_label FROM account_index_version WHERE is_active = 1 LIMIT 1"
+            ).fetchone()
+            rows = conn.execute(
+                """
+                SELECT cp.canonical_value, cp.contact_type, cp.is_shared_contact,
+                       GROUP_CONCAT(DISTINCT NULLIF(e.display_name, '')) AS entity_names,
+                       GROUP_CONCAT(DISTINCT e.role_class) AS roles,
+                       GROUP_CONCAT(DISTINCT e.identity_quality) AS qualities,
+                       (SELECT am.match_status FROM account_match am WHERE am.contact_id = cp.contact_id ORDER BY am.checked_at DESC LIMIT 1) AS r123_match_status
+                FROM contact_point cp
+                LEFT JOIN entity_contact_claim ecc ON ecc.contact_id = cp.contact_id AND ecc.status != 'revoked'
+                LEFT JOIN entity e ON e.entity_id = ecc.entity_id
+                WHERE cp.contact_type IN ('mobile_id', 'landline_id')
+                GROUP BY cp.contact_id
+                ORDER BY cp.created_at DESC
+                """
+            ).fetchall()
+
+        summary = {
+            "total_unique_phones": 0,
+            "not_in_r123_ready": 0,
+            "not_in_r123_review": 0,
+            "known_in_r123": 0,
+            "shared_business_contact": 0,
+            "rejected_or_other": 0,
+        }
+        items = []
+        for r in rows:
+            ms = r["r123_match_status"] or "lookup_unavailable"
+            roles = [x for x in (r["roles"] or "").split(",") if x]
+            quals = [x for x in (r["qualities"] or "").split(",") if x]
+            if roles and all(rl in {"vendor", "direct_owner"} for rl in roles):
+                cat = "rejected_or_other"
+            elif ms in {"known_individual_account", "known_inactive_account"}:
+                cat = "known_in_r123"
+            elif bool(r["is_shared_contact"]) or ms == "shared_business_contact":
+                cat = "shared_business_contact"
+            elif ms in {"no_match_in_lbhub", "no_match_in_authoritative_scope"} and "agent" in roles and "verified" in quals:
+                cat = "not_in_r123_ready"
+            elif ms in {"no_match_in_lbhub", "no_match_in_authoritative_scope", "ambiguous_identity"}:
+                cat = "not_in_r123_review"
+            else:
+                cat = "rejected_or_other"
+
+            summary["total_unique_phones"] += 1
+            summary[cat] += 1
+            if args.bucket == "all" or args.bucket == cat:
+                items.append(
+                    {
+                        "phone_canonical": r["canonical_value"],
+                        "bucket": cat,
+                        "r123_match_status": ms,
+                        "entity_names": r["entity_names"] or "",
+                        "roles": roles,
+                    }
+                )
+
+        _emit(
+            {
+                "active_account_index": dict(active_idx) if active_idx else None,
+                "summary": summary,
+                "count": len(items[: args.limit]),
+                "items": items[: args.limit],
+            },
+            args.as_json,
+        )
         return EXIT_OK
 
     if args.command == "review":

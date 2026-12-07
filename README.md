@@ -82,9 +82,10 @@ Untuk menghentikan agent dengan aman setelah checkpoint saat ini:
 .\scripts\stop_agent.ps1
 ```
 
-### 7. Cek Status, Review Kasus Ambigu, & Export Handoff
+### 7. Cek Status, Bandingkan Unique vs Database R123, Review, & Export Handoff
 ```powershell
 .\.venv\Scripts\r123-collect.exe status --json
+.\.venv\Scripts\r123-collect.exe compare --json
 .\.venv\Scripts\r123-collect.exe review list --json
 .\.venv\Scripts\r123-collect.exe review decide <review_id> --decision approve --reviewer "drick"
 .\.venv\Scripts\r123-collect.exe export --campaign "r123_pilot_dec2026" --json
