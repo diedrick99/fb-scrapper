@@ -89,7 +89,7 @@ def build_wa_url(contact_type: str, canonical_value: str) -> str:
 def _unwrap_facebook_redirect(raw_url: str) -> str:
     try:
         parsed = urlparse(raw_url)
-        if parsed.hostname and parsed.hostname.lower() == "l.facebook.com":
+        if parsed.hostname and parsed.hostname.lower() in {"l.facebook.com", "lm.facebook.com"}:
             qs = parse_qs(parsed.query)
             if qs.get("u"):
                 return qs["u"][0]

@@ -163,6 +163,17 @@ class SingleAgentOrchestrator:
                 if (
                     not is_group_search_job
                     and step == 0
+                    and not messages
+                    and re.search(
+                        r"\b(?:this group is private|grup ini privat|grup privat|join this group to view|bergabung dengan grup ini untuk melihat)\b",
+                        snap.get("heading_preview") or "",
+                        re.I,
+                    )
+                ):
+                    break
+                if (
+                    not is_group_search_job
+                    and step == 0
                     and visible_articles >= 5
                     and (len(messages) / visible_articles) < self.cfg.pipeline.min_adapter_coverage_ratio
                 ):
@@ -248,8 +259,8 @@ class SingleAgentOrchestrator:
                                 },
                             }
                         )
-                        # Enqueue high-yield read-only in-group searches ('wa' and 'agen') for direct agent listings.
-                        for q_term, prio_boost in (("wa", 2), ("agen", 1)):
+                        # Enqueue highest-yield read-only in-group searches ('wa' and 'shm') for pure property agent listings.
+                        for q_term, prio_boost in (("wa", 4), ("shm", 3)):
                             search_url = f"{canon_url.rstrip('/')}/search/?q={q_term}"
                             s_canon_id, s_canon_url = extract_canonical_source_id("facebook", search_url)
                             outbox_events.append(
