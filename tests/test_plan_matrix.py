@@ -699,15 +699,60 @@ def test_wave3_era_ljhooker_remax_arebi_parsers() -> None:
                         "office": {"officeName": "RE/MAX Premier", "subdomain": "premier"},
                         "listingPublishCount": 42,
                         "nik": "SECRET_MUST_NOT_APPEAR",
-                    }
+                    },
+                    {
+                        "employeeId": "emp2",
+                        "slug": "ani-double8",
+                        "user": {"name": "Ani Legacy", "phone": "0882111826787", "email": "ani@remax.test", "city": "Surabaya"},
+                        "office": {"officeName": "RE/MAX Eagle", "subdomain": "eagle"},
+                        "listingPublishCount": 12,
+                    },
+                    {
+                        "employeeId": "emp3",
+                        "slug": "citra-smartfren",
+                        "user": {"name": "Citra Smartfren", "phone": "0888296763134", "email": "citra@remax.test", "city": "Bandung"},
+                        "office": {"officeName": "RE/MAX Grow", "subdomain": "grow"},
+                        "listingPublishCount": 5,
+                    },
+                    {
+                        "employeeId": "emp4",
+                        "slug": "dedi-0808",
+                        "user": {"name": "Dedi ZeroEight", "phone": "08081317140989", "email": "dedi@remax.test", "city": "Bekasi"},
+                        "office": {"officeName": "RE/MAX Solitaire", "subdomain": "solitaire"},
+                        "listingPublishCount": 3,
+                    },
+                    {
+                        "employeeId": "emp5",
+                        "slug": "eko-detail",
+                        "user": {"name": "Eko Detail", "phone": "08816988622"},
+                        "profile": {"firstPhoneNumber": "62816988622"},
+                        "office": {"officeName": "RE/MAX Victory", "subdomain": "victory"},
+                        "listingPublishCount": 9,
+                    },
                 ]
             }
         }
     )
     rmx = parse_agency_directory_json(remax_json, "https://api-v2.remax.co.id/employees?limit=100&offset=1500")
-    assert len(rmx["messages"]) == 1
+    assert len(rmx["messages"]) == 5
     assert rmx["messages"][0]["author"] == "Budi REMAX"
     assert "SECRET_MUST_NOT_APPEAR" not in rmx["messages"][0]["text"]
     assert rmx["messages"][0]["links"][0]["url"] == "https://wa.me/628211336760"
+    assert rmx["messages"][1]["links"][0]["url"] == "https://wa.me/6282111826787"
+    assert rmx["messages"][2]["links"][0]["url"] == "https://wa.me/6288296763134"
+    assert rmx["messages"][3]["links"][0]["url"] == "https://wa.me/6281317140989"
+    assert rmx["messages"][4]["links"][0]["url"] == "https://wa.me/62816988622"
+
+    sekai_html = (
+        '<div class="marketing-card"><h4>AYONG</h4>'
+        '<a href="tel:0811766111">Tel</a>'
+        '<a href="https://wa.me/62811766111?text=Halo+AYONG%2C+saya+tertarik">WA</a>'
+        '</div>'
+    )
+    sk = parse_agency_directory_html(sekai_html, "https://sekaiproperty.id/marketing?page=1")
+    assert len(sk["messages"]) == 1
+    assert len(sk["messages"][0]["links"]) == 1
+    assert sk["messages"][0]["links"][0]["url"] == "https://wa.me/62811766111"
+
 
 

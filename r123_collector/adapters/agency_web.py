@@ -77,6 +77,18 @@ def _clean_digits(raw: str | None) -> str:
     return d
 
 
+def _normalize_remax_phone(raw: str | None, *, from_user_phone: bool = False) -> str:
+    d = re.sub(r"\D", "", str(raw or ""))
+    if from_user_phone:
+        # RE/MAX Indonesia's legacy user.phone field prepends an extra '08' onto subscriber digits
+        # (e.g. 62816988622 -> '08816988622', Smartfren 62882... -> '08882...', 0813... -> '080813...').
+        if d.startswith("0808") and len(d) >= 12:
+            d = d[2:]
+        elif d.startswith("088") and len(d) >= 11:
+            d = "62" + d[2:]
+    return _clean_digits(d)
+
+
 def _is_usable_agent_phone(raw: str | None) -> bool:
     d = _clean_digits(raw)
     if len(d) < 9 or len(d) > 15:
@@ -395,13 +407,13 @@ def parse_agency_directory_json(raw_json: str, page_url: str) -> dict[str, Any]:
             if not name or len(name) < 2:
                 continue
             cand_phones = [
-                user.get("phone"),
-                prof.get("firstPhoneNumber"),
-                prof.get("secondPhoneNumber"),
+                (prof.get("firstPhoneNumber"), False),
+                (prof.get("secondPhoneNumber"), False),
+                (user.get("phone"), True),
             ]
             clean_phone = ""
-            for rp in cand_phones:
-                d = _clean_digits(rp)
+            for rp, is_user_phone in cand_phones:
+                d = _normalize_remax_phone(rp, from_user_phone=is_user_phone)
                 if d.startswith("628") and _is_usable_agent_phone(d):
                     clean_phone = d
                     break
@@ -1096,9 +1108,14 @@ def _parse_sekai_html(soup: BeautifulSoup, page_url: str) -> list[dict[str, Any]
         if not name or len(name) < 2:
             continue
         links = []
+        seen_d: set[str] = set()
         for a in card.select('a[href^="tel:"], a[href*="wa.me"]'):
-            d = _clean_digits(a.get("href"))
-            if d.startswith("628") and _is_usable_agent_phone(d):
+            m = re.search(r"(?:wa\.me/|tel:)(\+?[\d\s-]+)", a.get("href") or "", re.I)
+            if not m:
+                continue
+            d = _clean_digits(m.group(1))
+            if d.startswith("628") and _is_usable_agent_phone(d) and d not in seen_d:
+                seen_d.add(d)
                 links.append({"text": "WhatsApp", "url": f"https://wa.me/{d}"})
         if not links:
             continue
