@@ -73,20 +73,29 @@ async def read_facebook_snapshot(page: Page) -> dict[str, Any]:
 
                 const links = linksOf(container);
                 const isGroupRoot = url => /^https:\\/\\/(?:www\\.)?facebook\\.com\\/groups\\/[^/]+\\/?(?:\\?|$)/.test(url || '');
-                const headingLinks = Array.from(container.querySelectorAll('h2 a, h3 a, h4 a, [role="heading"] a'))
-                    .filter(a => clean(a.innerText) && !isGroupRoot(a.href));
+                const isNoiseAuthorText = txt => !txt
+                    || /^\\d{1,2}:\\d{2}(?:\\s*\\/\\s*\\d{1,2}:\\d{2})?$/.test(txt)
+                    || /^\\d+\\s*(?:s|m|h|d|w|detik|menit|jam|hari|minggu|rb|k)$/i.test(txt)
+                    || /^(?:see more|lihat selengkapnya|follow|ikuti|join|gabung|facebook|like|suka|comment|komentar|share|bagikan|send|kirim|reels?|videos?)$/i.test(txt);
+                const profileNameLinks = Array.from(container.querySelectorAll('[data-ad-rendering-role="profile_name"] a[href], h2 a[href], h3 a[href], h4 a[href], [role="heading"] a[href]'))
+                    .filter(a => !isNoiseAuthorText(clean(a.innerText)) && !isGroupRoot(a.href) && !/\\/(?:posts|permalink|videos|watch|reel|photo|search|hashtag)\\//.test(a.href || ''));
                 const authorLinks = links.filter(a =>
-                    a.text &&
+                    !isNoiseAuthorText(a.text) &&
                     /^https:\\/\\/(www\\.)?facebook\\.com\\//.test(a.url) &&
-                    !/\\/(?:search|hashtag|stories|photo|watch|reel|pages|commerce)\\//.test(a.url) &&
-                    !isGroupRoot(a.url) &&
-                    !/^(see more|lihat selengkapnya|follow|ikuti|join|gabung)$/i.test(a.text)
+                    !/\\/(?:search|hashtag|stories|photo|watch|reel|videos|posts|permalink|pages|commerce)\\//.test(a.url) &&
+                    !isGroupRoot(a.url)
                 );
 
-                const author = (headingLinks[0] && clean(headingLinks[0].innerText))
+                const profileNameFallback = container.querySelector('[data-ad-rendering-role="profile_name"] strong, [data-ad-rendering-role="profile_name"] span');
+                const fallbackAuthorText = profileNameFallback ? clean(profileNameFallback.innerText) : '';
+                const author = (profileNameLinks[0] && clean(profileNameLinks[0].innerText))
                     || (authorLinks[0] && authorLinks[0].text)
+                    || (!isNoiseAuthorText(fallbackAuthorText) ? fallbackAuthorText : '')
                     || '';
-                const profileLink = authorLinks.find(a => a.text === author) || authorLinks[0] || null;
+                const profileLink = (profileNameLinks[0] ? { text: clean(profileNameLinks[0].innerText), url: profileNameLinks[0].href || '' } : null)
+                    || authorLinks.find(a => a.text === author)
+                    || authorLinks[0]
+                    || null;
 
                 let authorPlatformId = '';
                 if (profileLink && profileLink.url) {
@@ -128,11 +137,14 @@ async def read_facebook_snapshot(page: Page) -> dict[str, Any]:
 
             for (const msgEl of messageNodes) {
                 let container = msgEl;
-                for (let i = 0; i < 8 && container.parentElement && container.parentElement !== main; i++) {
+                for (let i = 0; i < 16 && container.parentElement && container.parentElement !== main; i++) {
                     const parent = container.parentElement;
                     if (parent.querySelectorAll(messageSelector).length > 2) break;
                     container = parent;
-                    if (container.getAttribute('role') === 'article' || container.querySelector('h2, h3, [role="heading"]')) break;
+                    if (
+                        container.getAttribute('role') === 'article' ||
+                        container.querySelector('[data-ad-rendering-role="profile_name"], h2, h3, [role="heading"]')
+                    ) break;
                 }
                 extractFromContainer(container, msgEl);
             }
