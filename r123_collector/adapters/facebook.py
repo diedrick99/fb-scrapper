@@ -179,5 +179,6 @@ async def read_facebook_snapshot(page: Page) -> dict[str, Any]:
 
 
 async def gentle_scroll(page: Page, delay_min: float, delay_max: float) -> None:
-    await page.evaluate("window.scrollBy(0, Math.floor(window.innerHeight * 0.85))")
+    await page.evaluate("window.scrollBy(0, Math.floor(window.innerHeight * 2.4))")
+    await page.keyboard.press("PageDown")
     await asyncio.sleep(random.uniform(delay_min, delay_max))

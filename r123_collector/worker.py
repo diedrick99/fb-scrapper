@@ -117,6 +117,9 @@ class SingleAgentOrchestrator:
         posts_processed = 0
         contacts_extracted = 0
         new_sources_queued = 0
+        consecutive_empty_steps = 0
+        is_group_search_job = job["job_type"] == "fb_groups_search"
+        effective_scrolls = min(max_scrolls, 8) if is_group_search_job else max_scrolls
         window_key = utc_iso()[:10]
 
         try:
@@ -128,7 +131,7 @@ class SingleAgentOrchestrator:
                 self.db.set_source_health(source["source_id"], "paused_access")
                 return "paused_access", checkpoint, [], health.detail
 
-            for step in range(max_scrolls):
+            for step in range(effective_scrolls):
                 stopped, stop_reason = self._stop_requested()
                 if stopped:
                     checkpoint["last_step"] = step
@@ -141,18 +144,25 @@ class SingleAgentOrchestrator:
                     self.worker_id,
                     int(job["lease_generation"]),
                     lease_seconds=self.cfg.pipeline.lease_seconds,
-                    checkpoint={"last_step": step, "posts_processed": posts_processed},
+                    checkpoint={
+                        "last_step": step,
+                        "posts_processed": posts_processed,
+                        "contacts_extracted": contacts_extracted,
+                        "discovered_sources": new_sources_queued,
+                    },
                 )
                 if not alive:
                     raise StaleLeaseError(f"Lost lease during step {step} on job {job['job_id']}")
 
-                await expand_visible_posts(page)
+                if not is_group_search_job:
+                    await expand_visible_posts(page)
                 snap = await read_facebook_snapshot(page)
 
                 visible_articles = int(snap.get("visible_article_count") or 0)
                 messages = snap.get("messages") or []
                 if (
-                    step == 0
+                    not is_group_search_job
+                    and step == 0
                     and visible_articles >= 5
                     and (len(messages) / visible_articles) < self.cfg.pipeline.min_adapter_coverage_ratio
                 ):
@@ -164,11 +174,13 @@ class SingleAgentOrchestrator:
                         f"Adapter coverage dropped ({len(messages)}/{visible_articles} articles extracted).",
                     )
 
+                new_in_step = 0
                 for msg in messages:
                     content_hash = hashlib.sha256((msg.get("text") or "").encode("utf-8")).hexdigest()
                     if content_hash in seen_hashes:
                         continue
                     seen_hashes.add(content_hash)
+                    new_in_step += 1
 
                     blob_meta = self.evidence.write_json_blob(
                         {
@@ -202,6 +214,7 @@ class SingleAgentOrchestrator:
                     contacts_extracted += int(res.get("contacts_found") or 0)
 
                 next_depth = int(source.get("discovery_depth", 0)) + 1
+                discovered_in_step = 0
                 if next_depth <= self.cfg.pipeline.max_discovery_depth:
                     for grp in snap.get("discovered_groups") or []:
                         if new_sources_queued >= self.cfg.pipeline.max_new_sources_per_job:
@@ -212,6 +225,7 @@ class SingleAgentOrchestrator:
                             canon_id, canon_url = extract_canonical_source_id("facebook", grp["url"])
                         except ValueError:
                             continue
+                        is_agent_grp = bool(re.search(r"agen|broker|agent", grp.get("title", ""), re.I))
                         outbox_events.append(
                             {
                                 "event_key": f"disc:{canon_id}:{window_key}",
@@ -229,13 +243,45 @@ class SingleAgentOrchestrator:
                                     "discovery_reason": f"discovered_from:{source['canonical_source_id']}",
                                     "window_key": window_key,
                                     "adapter_version": FB_ADAPTER_VERSION,
-                                    "priority": 24 if re.search(r"agen|broker|agent", grp.get("title", ""), re.I) else 20,
+                                    "priority": 26 if is_agent_grp else 21,
+                                },
+                            }
+                        )
+                        # Also enqueue high-yield in-group 'wa' search for direct WhatsApp listings.
+                        search_url = f"{canon_url.rstrip('/')}/search/?q=wa"
+                        s_canon_id, s_canon_url = extract_canonical_source_id("facebook", search_url)
+                        outbox_events.append(
+                            {
+                                "event_key": f"disc:{s_canon_id}:{window_key}",
+                                "event_type": "DISCOVER_SOURCE",
+                                "payload": {
+                                    "platform": "facebook",
+                                    "canonical_source_id": s_canon_id,
+                                    "canonical_url": s_canon_url,
+                                    "source_type": "facebook_group_search",
+                                    "job_type": "fb_group_search",
+                                    "title": f"{grp.get('title', '')} [cari: wa]",
+                                    "region": source.get("region", ""),
+                                    "discovery_depth": next_depth,
+                                    "parent_source_id": source["source_id"],
+                                    "discovery_reason": f"ingroup_wa_search:{canon_id}",
+                                    "window_key": window_key,
+                                    "adapter_version": FB_ADAPTER_VERSION,
+                                    "priority": 28 if is_agent_grp else 24,
                                 },
                             }
                         )
                         new_sources_queued += 1
+                        discovered_in_step += 1
 
-                if step + 1 < max_scrolls:
+                if (is_group_search_job and discovered_in_step == 0) or (not is_group_search_job and new_in_step == 0):
+                    consecutive_empty_steps += 1
+                    if consecutive_empty_steps >= 4:
+                        break
+                else:
+                    consecutive_empty_steps = 0
+
+                if step + 1 < effective_scrolls:
                     await gentle_scroll(
                         page,
                         self.cfg.pipeline.scroll_delay_min_sec,
@@ -243,11 +289,11 @@ class SingleAgentOrchestrator:
                     )
 
             final_cp = {
-                "last_step": max_scrolls,
+                "last_step": step + 1 if effective_scrolls > 0 else 0,
                 "posts_processed": posts_processed,
                 "contacts_extracted": contacts_extracted,
                 "discovered_sources": new_sources_queued,
-                "seen_hashes": list(seen_hashes)[-200:],
+                "seen_hashes": list(seen_hashes)[-400:],
             }
             return "succeeded", final_cp, outbox_events, ""
         finally:

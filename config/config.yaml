@@ -6,13 +6,13 @@ pipeline:
   heartbeat_seconds: 20
   max_job_attempts: 3
   max_jobs_per_run: 50
-  max_scrolls_per_source: 12
+  max_scrolls_per_source: 40
   max_discovery_depth: 3
-  max_new_sources_per_job: 15
-  scroll_delay_min_sec: 2.0
-  scroll_delay_max_sec: 4.5
-  source_delay_min_sec: 6.0
-  source_delay_max_sec: 12.0
+  max_new_sources_per_job: 30
+  scroll_delay_min_sec: 1.5
+  scroll_delay_max_sec: 3.0
+  source_delay_min_sec: 4.0
+  source_delay_max_sec: 8.0
   min_adapter_coverage_ratio: 0.25
 
 paths:
