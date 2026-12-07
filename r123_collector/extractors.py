@@ -30,7 +30,8 @@ AGENCY_BRANDS = [
     "Properthy", "Groperti", "Masuksini", "Petarumah", "Eastons", "Quantum Property",
     "Income Realty", "Prestige Property", "MansionPro", "Unity Property",
     "AA Indonesia", "Point Property", "Jogja Realty", "PropertyHub",
-    "Phinisi Property", "Mutual Property", "ERA",
+    "Phinisi Property", "Mutual Property", "AREBI", "Sekai Property",
+    "ProAgent", "Mirailand", "Aset Property", "StockRumah", "ERA",
 ]
 
 PROPERTY_TYPES = {

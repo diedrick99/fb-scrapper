@@ -641,3 +641,73 @@ def test_wave2_agency_web_parsers_and_hotline_scrub() -> None:
     assert pr["messages"][0]["author"] == "LIEPHING"
     assert pr["messages"][0]["declared_listing_count"] == 14
 
+
+def test_wave3_era_ljhooker_remax_arebi_parsers() -> None:
+    era_json = json.dumps(
+        {
+            "data": [
+                {
+                    "uuid": "21494",
+                    "owner_name": "FIRA WIDJAYANTI",
+                    "handphone": "0818-111114",
+                    "telephone": "(021) 861 1788",
+                    "email": "fira@era.test",
+                    "title": "ERA EMERALD",
+                    "city": "TANGERANG",
+                    "province": "BANTEN",
+                    "listing_count": 67,
+                }
+            ]
+        }
+    )
+    era = parse_agency_directory_json(era_json, "https://adminera.eraindonesia.com/api/search/offices?type=ma&page=1")
+    assert len(era["messages"]) == 1
+    assert era["messages"][0]["author"] == "FIRA WIDJAYANTI"
+    assert era["messages"][0]["declared_listing_count"] == 67
+    assert era["messages"][0]["links"][0]["url"] == "https://wa.me/62818111114"
+
+    ljh_json = json.dumps(
+        {
+            "extras": [
+                {
+                    "name": "Hanny Koswidjaja",
+                    "phone_wa": "62818160969",
+                    "email": "hanny@ljh.test",
+                    "company": "Kelapa Gading",
+                    "company_alt": "kelapagading",
+                    "username": "hanny.kos",
+                    "district": "Jakarta Utara",
+                    "total_listing": 487,
+                }
+            ]
+        }
+    )
+    ljh = parse_agency_directory_json(ljh_json, "https://connect.ljhrealty.com/rest/reborn/contact/search?q=&page=1")
+    assert len(ljh["messages"]) == 1
+    assert ljh["messages"][0]["author"] == "Hanny Koswidjaja"
+    assert ljh["messages"][0]["declared_listing_count"] == 487
+    assert ljh["messages"][0]["profile_url"] == "https://ljhrealty.com/id/office/kelapagading/agent/hanny.kos"
+
+    remax_json = json.dumps(
+        {
+            "payload": {
+                "results": [
+                    {
+                        "employeeId": "emp1",
+                        "slug": "budi-remax",
+                        "user": {"name": "Budi REMAX", "phone": "08211336760", "email": "budi@remax.test", "city": "Jakarta Selatan"},
+                        "office": {"officeName": "RE/MAX Premier", "subdomain": "premier"},
+                        "listingPublishCount": 42,
+                        "nik": "SECRET_MUST_NOT_APPEAR",
+                    }
+                ]
+            }
+        }
+    )
+    rmx = parse_agency_directory_json(remax_json, "https://api-v2.remax.co.id/employees?limit=100&offset=1500")
+    assert len(rmx["messages"]) == 1
+    assert rmx["messages"][0]["author"] == "Budi REMAX"
+    assert "SECRET_MUST_NOT_APPEAR" not in rmx["messages"][0]["text"]
+    assert rmx["messages"][0]["links"][0]["url"] == "https://wa.me/628211336760"
+
+
