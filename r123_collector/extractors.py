@@ -26,7 +26,11 @@ AGENCY_BRANDS = [
     "Galaxy Property", "Pillar Property", "HomeSmart", "NetPro", "GoodLand",
     "Betterland", "Winston", "First Realty", "Discovery Property", "De Realty",
     "Asia One Property", "Maxi Property", "Interpro", "Infinity Property",
-    "Metro Property", "Bintang Property", "ERA",
+    "Metro Property", "Bintang Property", "MyPro Indonesia", "DB Real Estate",
+    "Properthy", "Groperti", "Masuksini", "Petarumah", "Eastons", "Quantum Property",
+    "Income Realty", "Prestige Property", "MansionPro", "Unity Property",
+    "AA Indonesia", "Point Property", "Jogja Realty", "PropertyHub",
+    "Phinisi Property", "Mutual Property", "ERA",
 ]
 
 PROPERTY_TYPES = {

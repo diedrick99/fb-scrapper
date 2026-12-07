@@ -573,3 +573,71 @@ def test_multi_offer_behavioral_promotion_and_owner_guard(tmp_path: Path) -> Non
     re_stats = resolver.reclassify_all_entities()
     assert re_stats["entities_evaluated"] == 2
     assert re_stats["promoted_verified"] == 1
+
+
+def test_wave2_agency_web_parsers_and_hotline_scrub() -> None:
+    mypro_json = json.dumps(
+        {
+            "data": [
+                {
+                    "id": "uuid-1",
+                    "name": "Susi MyPro",
+                    "phone": "083806757940",
+                    "email": "susi@mypro.test",
+                    "branch": "TAMAN PALEM",
+                    "properties_count": 15,
+                }
+            ]
+        }
+    )
+    mp = parse_agency_directory_json(mypro_json, "https://api.myproindonesia.com/api/v1/agents?page=1")
+    assert len(mp["messages"]) == 1
+    assert mp["messages"][0]["author"] == "Susi MyPro"
+    assert mp["messages"][0]["declared_listing_count"] == 15
+    assert mp["messages"][0]["profile_url"] == "https://myproindonesia.com/cari-agent/detail/uuid-1"
+
+    wp_json = json.dumps(
+        [
+            {
+                "id": 77,
+                "title": {"rendered": "Tita Income"},
+                "link": "https://incomerealty.id/agent/tita/",
+                "agent_meta": {
+                    "REAL_HOMES_whatsapp_number": "+6281277778888",
+                    "REAL_HOMES_address": "Palembang",
+                },
+            },
+            {
+                "id": 78,
+                "title": {"rendered": "HQ Desk"},
+                "link": "https://incomerealty.id/agent/hq/",
+                "agent_meta": {"REAL_HOMES_whatsapp_number": "62811782600"},
+            },
+        ]
+    )
+    wp = parse_agency_directory_json(wp_json, "https://incomerealty.id/wp-json/wp/v2/agents?per_page=100")
+    assert len(wp["messages"]) == 1
+    assert wp["messages"][0]["author"] == "Tita Income"
+
+    groperti_html = (
+        '<html><body><h1>Robert Property</h1>'
+        '<script>self.__next_f.push([1,"{\\"display_name\\":\\"Robert Property\\",\\"phone_number\\":\\"6289611828588\\",'
+        '\\"agency_name\\":\\"ERA Star\\",\\"city\\":\\"Jakarta Barat\\",\\"province\\":\\"DKI Jakarta\\",\\"total_listings\\":29}"])</script>'
+        '</body></html>'
+    )
+    gp = parse_agency_directory_html(groperti_html, "https://groperti.com/agen/robert-property")
+    assert len(gp["messages"]) == 1
+    assert gp["messages"][0]["author"] == "Robert Property"
+    assert gp["messages"][0]["declared_listing_count"] == 29
+    assert gp["messages"][0]["links"][0]["url"] == "https://wa.me/6289611828588"
+
+    petarumah_html = (
+        '<html><body><script id="__NEXT_DATA__" type="application/json">'
+        '{"props":{"pageProps":{"dataAgent":{"id":"abc1","name":"LIEPHING","phone":"+6282142745301","papCount":14}}}}'
+        '</script></body></html>'
+    )
+    pr = parse_agency_directory_html(petarumah_html, "https://www.petarumah.com/agent/abc1")
+    assert len(pr["messages"]) == 1
+    assert pr["messages"][0]["author"] == "LIEPHING"
+    assert pr["messages"][0]["declared_listing_count"] == 14
+

@@ -12,15 +12,46 @@ ADAPTER_VERSION = "agency_web_v2"
 
 # Known global corporate HQ / placeholder hotlines that must NEVER be attributed to individual agents.
 CORPORATE_HOTLINE_DIGITS = {
-    "628113009817",   # Brighton HQ
-    "6281198895388",  # Asia One HQ
-    "6281234567890",  # Harcourts global placeholder
-    "628191680188",   # Harcourts HQ
-    "622127889777",   # Ray White HQ
-    "623199005099",   # Winston HQ
-    "6281229995487",  # GadingPro HQ
-    "628983773111",   # One Realty HQ
-    "628973223111",   # One Realty HQ
+    "628113009817",    # Brighton HQ
+    "6281198895388",   # Asia One HQ
+    "6281234567890",   # Harcourts global placeholder
+    "628191680188",    # Harcourts HQ
+    "622127889777",    # Ray White HQ
+    "623199005099",    # Winston HQ
+    "6281229995487",   # GadingPro HQ
+    "628983773111",    # One Realty HQ
+    "628973223111",    # One Realty HQ
+    "6281313777134",   # Groperti HQ
+    "62217945301",     # Groperti HQ landline
+    "6281348881711",   # DBREI HQ
+    "6282177778538",   # DBREI HQ
+    "6282342828498",   # DBREI HQ
+    "6285111395950",   # DBREI HQ
+    "62895710448888",  # DBREI HQ
+    "628113399995",    # DBREI HQ
+    "62813599899",     # DBREI HQ
+    "6281359989955",   # DBREI HQ
+    "6282333887781",   # Properthy HQ
+    "6281235082899",   # Masuksini HQ
+    "6287776070217",   # Eastons HQ
+    "6281244227776",   # Adsproperti HQ
+    "628219880889",    # MansionPro HQ
+    "62811782600",     # Income Realty HQ
+    "627115556677",    # Income Realty HQ
+    "6281378091771",   # Unity Property HQ
+    "6285100001404",   # AA Indonesia HQ
+    "6285121558551",   # RekanProperti HQ
+    "6287812228443",   # Prestige Property HQ
+    "62271734563",     # Point Property Solo HQ
+    "6281802744646",   # Jogja Realty HQ
+    "6282327376777",   # Jogja Realty HQ
+    "6287834562789",   # Jogja Realty HQ
+    "62818451088",     # LJH IMB HQ
+    "62243584308",     # LJH IMB HQ
+    "6281288690888",   # PropertyHub HQ
+    "6282337883330",   # Phinisi Property HQ
+    "628111822800",    # Interpro HQ
+    "6282116162995",   # PrimePro HQ
 }
 
 
@@ -75,7 +106,11 @@ async def fetch_agency_directory_posts(url: str, timeout_sec: float = 35.0) -> d
         final_url = str(resp.url)
         content_type = (resp.headers.get("content-type") or "").lower()
 
-    if "application/json" in content_type or urlparse(final_url).netloc.lower() == "newapi.propnex.id":
+    if (
+        "application/json" in content_type
+        or urlparse(final_url).netloc.lower() in {"newapi.propnex.id", "api.myproindonesia.com", "apinew.mutualproperty.co.id"}
+        or "/wp-json/wp/v2/agents" in urlparse(final_url).path.lower()
+    ):
         return parse_agency_directory_json(body, final_url)
     return parse_agency_directory_html(body, final_url)
 
@@ -132,6 +167,143 @@ def parse_agency_directory_json(raw_json: str, page_url: str) -> dict[str, Any]:
                     "text": text,
                     "links": links,
                     "declared_listing_count": listing_count,
+                }
+            )
+
+    elif "myproindonesia.com" in host:
+        for item in data.get("data") or []:
+            if not isinstance(item, dict):
+                continue
+            phone_raw = str(item.get("phone") or "").strip()
+            if not _is_usable_agent_phone(phone_raw):
+                continue
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            aid = item.get("id") or _slugify(name)
+            branch = str(item.get("branch") or "").strip()
+            email = str(item.get("email") or "").strip()
+            pc = item.get("properties_count")
+            listing_count = int(pc) if isinstance(pc, (int, float)) or (isinstance(pc, str) and pc.isdigit()) else None
+            clean_phone = _clean_digits(phone_raw)
+            profile_url = f"https://myproindonesia.com/cari-agent/detail/{aid}"
+            text = (
+                f"Saya agen properti MyPro Indonesia {branch}. Wilayah: {branch}. "
+                f"Dijual dan disewakan properti. Total Listing: {listing_count if listing_count is not None else 0}. "
+                f"WA {clean_phone}" + (f" Email {email}" if email else "")
+            )
+            links = [{"text": "WhatsApp", "url": f"https://wa.me/{clean_phone}"}]
+            if email:
+                links.append({"text": email, "url": f"mailto:{email}"})
+            messages.append(
+                {
+                    "author": name,
+                    "author_platform_id": f"mypro:{aid}",
+                    "profile_url": profile_url,
+                    "post_url": profile_url,
+                    "published_at_raw": "",
+                    "text": text,
+                    "links": links,
+                    "declared_listing_count": listing_count,
+                }
+            )
+
+    elif "mutualproperty.co.id" in host:
+        items = (data.get("results") or {}).get("data") if isinstance(data, dict) else []
+        for item in items or []:
+            if not isinstance(item, dict):
+                continue
+            phone_raw = str(item.get("phone") or "").strip()
+            if not _is_usable_agent_phone(phone_raw):
+                continue
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            uname = str(item.get("username") or item.get("id") or _slugify(name)).strip()
+            email = str(item.get("email") or "").strip()
+            addr = str(item.get("address") or "").strip()
+            tp = item.get("total_products")
+            listing_count = int(tp) if isinstance(tp, (int, float)) or (isinstance(tp, str) and tp.isdigit()) else None
+            clean_phone = _clean_digits(phone_raw)
+            profile_url = f"https://mutualproperty.co.id/agen-properti/{uname}"
+            text = (
+                f"Saya agen properti Mutual Property. Alamat: {addr}. "
+                f"Dijual dan disewakan properti. Total Listing: {listing_count if listing_count is not None else 0}. "
+                f"WA {clean_phone}" + (f" Email {email}" if email else "")
+            )
+            links = [{"text": "WhatsApp", "url": f"https://wa.me/{clean_phone}"}]
+            if email:
+                links.append({"text": email, "url": f"mailto:{email}"})
+            messages.append(
+                {
+                    "author": name,
+                    "author_platform_id": f"mutual:{uname}",
+                    "profile_url": profile_url,
+                    "post_url": profile_url,
+                    "published_at_raw": "",
+                    "text": text,
+                    "links": links,
+                    "declared_listing_count": listing_count,
+                }
+            )
+
+    elif isinstance(data, list) and "/wp-json/wp/v2/agents" in page_url.lower():
+        brand_label = (
+            "Income Realty" if "incomerealty.id" in host
+            else "Prestige Property Bandung" if "prestigeproperty.id" in host
+            else "LJ Hooker Semarang Imam Bonjol" if "ljhimb.com" in host
+            else host
+        )
+        default_city = (
+            "Bandung" if "prestigeproperty.id" in host
+            else "Semarang" if "ljhimb.com" in host
+            else "Palembang" if "incomerealty.id" in host
+            else ""
+        )
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            title_obj = item.get("title") or {}
+            name = BeautifulSoup(str(title_obj.get("rendered") or ""), "html.parser").get_text(" ", strip=True)
+            if not name:
+                continue
+            meta = item.get("agent_meta") or item.get("meta") or {}
+            def _meta_first(k: str) -> str:
+                v = meta.get(k)
+                if isinstance(v, list):
+                    return str(v[0] or "").strip() if v else ""
+                return str(v or "").strip()
+
+            raw_phones = [
+                _meta_first("REAL_HOMES_whatsapp_number"),
+                _meta_first("REAL_HOMES_mobile_number"),
+                _meta_first("fave_agent_whatsapp"),
+                _meta_first("fave_agent_mobile"),
+            ]
+            clean_phone = next((_clean_digits(rp) for rp in raw_phones if _is_usable_agent_phone(rp)), "")
+            if not clean_phone:
+                continue
+            email = _meta_first("REAL_HOMES_agent_email") or _meta_first("fave_agent_email")
+            addr = _meta_first("REAL_HOMES_address") or _meta_first("fave_agent_address") or default_city
+            profile_url = str(item.get("link") or page_url).strip()
+            aid = item.get("id") or _slugify(name)
+            text = (
+                f"Saya agen properti {brand_label}. Wilayah: {addr}. "
+                f"Dijual dan disewakan properti. WA {clean_phone}" + (f" Email {email}" if email else "")
+            )
+            links = [{"text": "WhatsApp", "url": f"https://wa.me/{clean_phone}"}]
+            if email:
+                links.append({"text": email, "url": f"mailto:{email}"})
+            messages.append(
+                {
+                    "author": name,
+                    "author_platform_id": f"wpagent:{host}:{aid}",
+                    "profile_url": profile_url,
+                    "post_url": profile_url,
+                    "published_at_raw": "",
+                    "text": text,
+                    "links": links,
+                    "declared_listing_count": None,
                 }
             )
 
@@ -493,6 +665,320 @@ def _parse_gadingpro_profile_html(soup: BeautifulSoup, page_url: str) -> list[di
     ]
 
 
+def _parse_groperti_profile_html(html: str, soup: BeautifulSoup, page_url: str) -> list[dict[str, Any]]:
+    chunks = re.findall(r'self\.__next_f\.push\(\[1,"(.*?)"\]\)', html, re.S)
+    joined = "".join(chunks).encode("utf-8").decode("unicode_escape", errors="ignore") if chunks else html
+    m_ph = re.search(r'"phone_number"\s*:\s*"([^"]+)"', joined)
+    phone_raw = m_ph.group(1) if m_ph else ""
+    if not _is_usable_agent_phone(phone_raw):
+        return []
+    clean_phone = _clean_digits(phone_raw)
+    m_name = re.search(r'"display_name"\s*:\s*"([^"]+)"', joined)
+    h1 = soup.select_one("h1")
+    name = (m_name.group(1).strip() if m_name else "") or (h1.get_text(" ", strip=True) if h1 else "")
+    if not name:
+        return []
+    m_ag = re.search(r'"agency_name"\s*:\s*"([^"]+)"', joined)
+    m_city = re.search(r'"city"\s*:\s*"([^"]+)"', joined)
+    m_prov = re.search(r'"province"\s*:\s*"([^"]+)"', joined)
+    m_lst = re.search(r'"total_listings"\s*:\s*(\d+)', joined)
+    ag_name = m_ag.group(1).strip() if m_ag else "Groperti"
+    loc = " - ".join(x for x in [m_city.group(1).strip() if m_city else "", m_prov.group(1).strip() if m_prov else ""] if x)
+    listing_count = int(m_lst.group(1)) if m_lst else None
+    slug = page_url.rstrip("/").split("/")[-1]
+    text = (
+        f"Saya agen properti {ag_name} (Groperti). Wilayah: {loc or 'Indonesia'}. "
+        f"Dijual dan disewakan properti. Total Listing: {listing_count if listing_count is not None else 0}. WA {clean_phone}"
+    )
+    return [
+        {
+            "author": name,
+            "author_platform_id": f"groperti:{slug}",
+            "profile_url": page_url,
+            "post_url": page_url,
+            "published_at_raw": "",
+            "text": text,
+            "links": [{"text": "WhatsApp", "url": f"https://wa.me/{clean_phone}"}],
+            "declared_listing_count": listing_count,
+        }
+    ]
+
+
+def _parse_dbrei_profile_html(soup: BeautifulSoup, page_url: str) -> list[dict[str, Any]]:
+    title = soup.title.get_text(" ", strip=True) if soup.title else ""
+    for tag in soup.select("header, footer, nav"):
+        tag.decompose()
+    name = ""
+    if " - " in title:
+        name = title.split(" - ", 1)[0].strip()
+    if not name:
+        h1 = soup.select_one("h1, h2, h3, h5")
+        name = h1.get_text(" ", strip=True) if h1 else ""
+    if not name:
+        return []
+    raw_text = _scrub_hotlines_from_text(title + "\n" + soup.get_text("\n", strip=True))
+    links = _filter_links_against_hotlines(
+        [
+            {"text": a.get_text(" ", strip=True), "url": urljoin(page_url, a.get("href", ""))}
+            for a in soup.select('a[href^="tel:"], a[href*="wa.me"], a[href*="whatsapp.com"], a[href^="mailto:"]')
+            if a.get("href")
+        ]
+    )
+    slug = page_url.rstrip("/").split("/")[-1]
+    text = f"Saya agen properti DB Real Estate Indonesia. Dijual dan disewakan properti.\n{raw_text[:2500]}"
+    return [
+        {
+            "author": name,
+            "author_platform_id": f"dbrei:{slug}",
+            "profile_url": page_url,
+            "post_url": page_url,
+            "published_at_raw": "",
+            "text": text,
+            "links": links[:10],
+            "declared_listing_count": None,
+        }
+    ]
+
+
+def _parse_properthy_profile_html(soup: BeautifulSoup, page_url: str) -> list[dict[str, Any]]:
+    for tag in soup.select("header, footer, nav"):
+        tag.decompose()
+    name_el = soup.select_one("h2.pr-profile-name, h1")
+    name = name_el.get_text(" ", strip=True) if name_el else ""
+    if not name:
+        return []
+    ag_el = soup.select_one("p.pr-agency")
+    ag_branch = ag_el.get_text(" ", strip=True) if ag_el else "Properthy"
+    raw_text = _scrub_hotlines_from_text(soup.get_text("\n", strip=True))
+    m_lst = re.search(r"Iklan\s+Properti\s*\((\d+)\)", raw_text, re.I)
+    listing_count = int(m_lst.group(1)) if m_lst else None
+    links = _filter_links_against_hotlines(
+        [
+            {"text": a.get_text(" ", strip=True), "url": urljoin(page_url, a.get("href", ""))}
+            for a in soup.select('a[href^="tel:"], a[href*="wa.me"], a[href*="whatsapp.com"], a[href^="mailto:"]')
+            if a.get("href")
+        ]
+    )
+    slug = page_url.rstrip("/").split("/")[-1]
+    text = f"Saya agen properti Properthy ({ag_branch}). Dijual dan disewakan properti.\n{raw_text[:2500]}"
+    return [
+        {
+            "author": name,
+            "author_platform_id": f"properthy:{slug}",
+            "profile_url": page_url,
+            "post_url": page_url,
+            "published_at_raw": "",
+            "text": text,
+            "links": links[:10],
+            "declared_listing_count": listing_count,
+        }
+    ]
+
+
+def _parse_masuksini_profile_html(soup: BeautifulSoup, page_url: str) -> list[dict[str, Any]]:
+    for tag in soup.select("header, footer, nav"):
+        tag.decompose()
+    h1 = soup.select_one("h1.h4, h1")
+    name = h1.get_text(" ", strip=True) if h1 else ""
+    tel_el = soup.select_one("#telpon_penjual")
+    phone_raw = tel_el.get_text(" ", strip=True) if tel_el else ""
+    office_el = soup.select_one('a[href^="/kantor/"]')
+    office = office_el.get_text(" ", strip=True) if office_el else "Masuksini"
+    raw_text = _scrub_hotlines_from_text(soup.get_text("\n", strip=True))
+    links = _filter_links_against_hotlines(
+        [
+            {"text": a.get_text(" ", strip=True), "url": urljoin(page_url, a.get("href", ""))}
+            for a in soup.select('a[href^="tel:"], a[href*="wa.me"], a[href*="whatsapp.com"]')
+            if a.get("href")
+        ]
+    )
+    if _is_usable_agent_phone(phone_raw):
+        cp = _clean_digits(phone_raw)
+        links.insert(0, {"text": "WhatsApp", "url": f"https://wa.me/{cp}"})
+    if not name:
+        return []
+    slug = page_url.rstrip("/").split("/")[-1]
+    text = f"Saya agen properti Masuksini ({office}). Dijual dan disewakan properti. {phone_raw}\n{raw_text[:2200]}"
+    return [
+        {
+            "author": name,
+            "author_platform_id": f"masuksini:{slug}",
+            "profile_url": page_url,
+            "post_url": page_url,
+            "published_at_raw": "",
+            "text": text,
+            "links": links[:10],
+            "declared_listing_count": None,
+        }
+    ]
+
+
+def _parse_petarumah_profile_html(soup: BeautifulSoup, page_url: str) -> list[dict[str, Any]]:
+    script = soup.select_one("script#__NEXT_DATA__")
+    if not script or not script.string:
+        return []
+    try:
+        data = json.loads(script.string)
+        da = ((data.get("props") or {}).get("pageProps") or {}).get("dataAgent") or {}
+    except Exception:
+        return []
+    name = str(da.get("name") or "").strip()
+    phone_raw = str(da.get("phone") or "").strip()
+    if not name or not _is_usable_agent_phone(phone_raw):
+        return []
+    clean_phone = _clean_digits(phone_raw)
+    pap = da.get("papCount")
+    listing_count = int(pap) if isinstance(pap, (int, float)) else None
+    aid = da.get("id") or page_url.rstrip("/").split("/")[-1]
+    text = (
+        f"Saya agen properti Petarumah. Wilayah: Medan. Dijual dan disewakan properti. "
+        f"Total Listing: {listing_count if listing_count is not None else 0}. WA {clean_phone}"
+    )
+    return [
+        {
+            "author": name,
+            "author_platform_id": f"petarumah:{aid}",
+            "profile_url": page_url,
+            "post_url": page_url,
+            "published_at_raw": "",
+            "text": text,
+            "links": [{"text": "WhatsApp", "url": f"https://wa.me/{clean_phone}"}],
+            "declared_listing_count": listing_count,
+        }
+    ]
+
+
+def _parse_rekanproperti_html(soup: BeautifulSoup, page_url: str) -> list[dict[str, Any]]:
+    for sc in soup.select('script[type="application/ld+json"]'):
+        try:
+            obj = json.loads(sc.string or "")
+        except Exception:
+            continue
+        items = obj if isinstance(obj, list) else [obj]
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            phone_raw = str(it.get("telephone") or "").strip()
+            name = str(it.get("name") or "").strip()
+            if not name or not _is_usable_agent_phone(phone_raw):
+                continue
+            clean_phone = _clean_digits(phone_raw)
+            parent = it.get("parentOrganization") if isinstance(it.get("parentOrganization"), dict) else {}
+            agency = str(parent.get("name") or "Rekan Properti").strip()
+            slug = _slugify(urlparse(page_url).path.strip("/") or urlparse(page_url).netloc)
+            text = f"Saya agen properti {agency} (Rekan Properti). Dijual dan disewakan properti. WA {clean_phone}"
+            return [
+                {
+                    "author": name,
+                    "author_platform_id": f"rekanproperti:{slug}",
+                    "profile_url": page_url,
+                    "post_url": page_url,
+                    "published_at_raw": "",
+                    "text": text,
+                    "links": [{"text": "WhatsApp", "url": f"https://wa.me/{clean_phone}"}],
+                    "declared_listing_count": None,
+                }
+            ]
+    return []
+
+
+def _parse_generic_profile_or_cards(soup: BeautifulSoup, page_url: str, brand: str, default_area: str = "") -> list[dict[str, Any]]:
+    for tag in soup.select("header, footer, nav"):
+        tag.decompose()
+    # Try known multi-card containers first (quantum, rumahcari, unity, aaindonesia, pointpropertysolo, propertyhub, jogjarealty, phinisi, kamirealty, interpro)
+    cards = soup.select(
+        ".agent-grid, .agent-card, .agent-card-simple, .agent-item-inner, "
+        ".profile-detail-block, article.mh-agent, div.grid > div.bg-white"
+    )
+    if not cards and len(soup.select("article")) >= 2:
+        cards = soup.select("article")
+    messages: list[dict[str, Any]] = []
+    if cards:
+        seen_keys: set[str] = set()
+        for idx, card in enumerate(cards, 1):
+            name_el = card.select_one("h1, h2, h3, h4, h5, .agent-name, .agent-right h4, .agent-title a")
+            name = name_el.get_text(" ", strip=True) if name_el else ""
+            raw_text = _scrub_hotlines_from_text(card.get_text("\n", strip=True))
+            raw_links = []
+            for a in card.select("a[href]"):
+                href = (a.get("href") or "").strip()
+                if not href:
+                    continue
+                # Normalize wa.me/08... and 6208... typos in hrefs so contact extractor catches them reliably
+                m_wa = re.search(r"(?:wa\.me/|whatsapp\.com/send\?[^#]*phone=)(\+?[\d]+)", href, re.I)
+                if m_wa:
+                    cleaned = _clean_digits(m_wa.group(1))
+                    if _is_usable_agent_phone(cleaned):
+                        raw_links.append({"text": "WhatsApp", "url": f"https://wa.me/{cleaned}"})
+                        continue
+                raw_links.append({"text": a.get_text(" ", strip=True), "url": urljoin(page_url, href)})
+            links = _filter_links_against_hotlines(raw_links)
+            prof_el = card.select_one('a[href*="/agent"], a[href*="/agen"], a[href*="agent_detail"]')
+            profile_url = urljoin(page_url, prof_el.get("href", "")) if prof_el and prof_el.get("href") else page_url
+            if not name and prof_el:
+                name = prof_el.get("title") or prof_el.get("aria-label") or prof_el.get_text(" ", strip=True)
+            name = re.sub(r"^Profil\s+", "", name, flags=re.I).strip()
+            if not name or len(name) < 2:
+                continue
+            dedup_key = f"{name.lower()}|{profile_url}"
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+            m_lst = re.search(r"(\d+)\s*(?:listing|properti|properties)", raw_text, re.I)
+            listing_count = int(m_lst.group(1)) if m_lst else None
+            slug = _slugify(profile_url.rstrip("/").split("/")[-1] or name) or f"c{idx}"
+            text = f"Saya agen properti {brand}. Wilayah: {default_area or 'Indonesia'}. Dijual dan disewakan properti.\n{raw_text[:2000]}"
+            messages.append(
+                {
+                    "author": name,
+                    "author_platform_id": f"dir:{urlparse(page_url).netloc}:{slug}",
+                    "profile_url": profile_url,
+                    "post_url": profile_url,
+                    "published_at_raw": "",
+                    "text": text,
+                    "links": links[:12],
+                    "declared_listing_count": listing_count,
+                }
+            )
+        return messages
+
+    # Single-profile fallback (eastons, mansionpro, adsproperti, etc.)
+    h1 = soup.select_one("h1, h2")
+    name = h1.get_text(" ", strip=True) if h1 else ""
+    name = re.sub(r"^Halo,?\s*saya\s+", "", name, flags=re.I)
+    name = re.sub(r"[!\u2728\U0001F300-\U0001FAFF]+", "", name).strip()
+    if not name:
+        return []
+    raw_text = _scrub_hotlines_from_text(soup.get_text("\n", strip=True))
+    raw_links = []
+    for a in soup.select('a[href^="tel:"], a[href*="wa.me"], a[href*="whatsapp.com"], a[href^="mailto:"]'):
+        href = (a.get("href") or "").strip()
+        if not href:
+            continue
+        m_wa = re.search(r"(?:wa\.me/|whatsapp\.com/send\?[^#]*phone=)(\+?[\d]+)", href, re.I)
+        if m_wa:
+            cleaned = _clean_digits(m_wa.group(1))
+            if _is_usable_agent_phone(cleaned):
+                raw_links.append({"text": "WhatsApp", "url": f"https://wa.me/{cleaned}"})
+                continue
+        raw_links.append({"text": a.get_text(" ", strip=True), "url": urljoin(page_url, href)})
+    links = _filter_links_against_hotlines(raw_links)
+    slug = page_url.rstrip("/").split("/")[-1]
+    text = f"Saya agen properti {brand}. Wilayah: {default_area or 'Indonesia'}. Dijual dan disewakan properti.\n{raw_text[:2500]}"
+    return [
+        {
+            "author": name,
+            "author_platform_id": f"prof:{urlparse(page_url).netloc}:{slug}",
+            "profile_url": page_url,
+            "post_url": page_url,
+            "published_at_raw": "",
+            "text": text,
+            "links": links[:10],
+            "declared_listing_count": None,
+        }
+    ]
+
+
 def parse_agency_directory_html(html: str, page_url: str) -> dict[str, Any]:
     """Deterministically parse public agency/agent directory HTML (site-specific + generic fallback)."""
     host = urlparse(page_url).netloc.lower()
@@ -519,6 +1005,44 @@ def parse_agency_directory_html(html: str, page_url: str) -> dict[str, Any]:
         messages = _parse_harcourts_profile_html(soup, page_url)
     elif "gadingprosurabaya.com" in host and "/agents/" in path:
         messages = _parse_gadingpro_profile_html(soup, page_url)
+    elif "groperti.com" in host and "/agen/" in path:
+        messages = _parse_groperti_profile_html(html, soup, page_url)
+    elif "dbrei.id" in host and path not in {"/", "/agent-list"}:
+        messages = _parse_dbrei_profile_html(soup, page_url)
+    elif "properthy.com" in host and "/agent/" in path:
+        messages = _parse_properthy_profile_html(soup, page_url)
+    elif "masuksini.com" in host and "/detail-agents/" in path:
+        messages = _parse_masuksini_profile_html(soup, page_url)
+    elif "petarumah.com" in host and "/agent/" in path:
+        messages = _parse_petarumah_profile_html(soup, page_url)
+    elif "eastons.co.id" in host and "/agent/" in path:
+        messages = _parse_generic_profile_or_cards(soup, page_url, "Eastons")
+    elif "mansionpro.id" in host and "/agents/" in path:
+        messages = _parse_generic_profile_or_cards(soup, page_url, "MansionPro", "Surabaya")
+    elif "quantumproperty.co.id" in host:
+        messages = _parse_generic_profile_or_cards(soup, page_url, "Quantum Property")
+    elif "pointpropertysolo.id" in host:
+        messages = _parse_generic_profile_or_cards(soup, page_url, "Point Property", "Solo")
+    elif "propertyhub.id" in host:
+        messages = _parse_generic_profile_or_cards(soup, page_url, "PropertyHub", "BSD")
+    elif "jogjarealty.com" in host:
+        messages = _parse_generic_profile_or_cards(soup, page_url, "Jogja Realty", "Yogyakarta")
+    elif "unityproperty.co.id" in host:
+        messages = _parse_generic_profile_or_cards(soup, page_url, "Unity Property")
+    elif "aaindonesia.co.id" in host:
+        messages = _parse_generic_profile_or_cards(soup, page_url, "AA Indonesia", "Surabaya")
+    elif "phinisiproperty.com" in host:
+        messages = _parse_generic_profile_or_cards(soup, page_url, "Phinisi Property", "Makassar")
+    elif "kamirealty.co.id" in host:
+        messages = _parse_generic_profile_or_cards(soup, page_url, "KamiRealty")
+    elif "interpro.id" in host:
+        messages = _parse_generic_profile_or_cards(soup, page_url, "Interpro Properti", "Jakarta Barat")
+    elif "adsproperti.com" in host and "/agent/" in path:
+        messages = _parse_generic_profile_or_cards(soup, page_url, "AdsProperti")
+    elif "rekanproperti.id" in host:
+        messages = _parse_rekanproperti_html(soup, page_url)
+    elif "rumahcari.com" in host:
+        messages = _parse_generic_profile_or_cards(soup, page_url, "RumahCari")
     else:
         cards = soup.select(".agent-card, .listing-card, article, [data-agent-card]")
         if cards:
