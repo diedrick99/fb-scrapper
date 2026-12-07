@@ -138,12 +138,18 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
                GROUP_CONCAT(DISTINCT e.role_class) AS roles,
                GROUP_CONCAT(DISTINCT e.identity_quality) AS qualities,
                MAX(e.declared_listing_count) AS declared_listing_count,
+               GROUP_CONCAT(DISTINCT e.service_areas_json) AS areas_blobs,
+               GROUP_CONCAT(DISTINCT e.discovery_cities_json) AS disc_blobs,
                (SELECT ea.alias_value FROM entity_contact_claim ecc2 JOIN entity_alias ea ON ea.entity_id = ecc2.entity_id WHERE ecc2.contact_id = cp.contact_id AND ea.alias_type = 'profile_url' LIMIT 1) AS profile_url,
                (SELECT sp.canonical_url FROM entity_contact_claim ecc3 JOIN post_observation po ON po.observation_id = ecc3.evidence_observation_id JOIN source_post sp ON sp.source_post_id = po.source_post_id WHERE ecc3.contact_id = cp.contact_id ORDER BY po.observed_at DESC LIMIT 1) AS sample_post_url,
+               (SELECT GROUP_CONCAT(DISTINCT sp2.platform) FROM entity_contact_claim ecc3p JOIN post_observation po_p ON po_p.observation_id = ecc3p.evidence_observation_id JOIN source_post sp2 ON sp2.source_post_id = po_p.source_post_id WHERE ecc3p.contact_id = cp.contact_id) AS platforms,
+               (SELECT po_ex.excerpt FROM entity_contact_claim ecc3x JOIN post_observation po_ex ON po_ex.observation_id = ecc3x.evidence_observation_id WHERE ecc3x.contact_id = cp.contact_id ORDER BY po_ex.observed_at DESC LIMIT 1) AS sample_excerpt,
                (SELECT COUNT(DISTINCT lo.offer_id) FROM entity_contact_claim ecc4 JOIN listing_offer lo ON lo.entity_id = ecc4.entity_id WHERE ecc4.contact_id = cp.contact_id) AS unique_offers,
                (SELECT COUNT(DISTINCT po2.source_post_id) FROM entity_contact_claim ecc5 JOIN post_observation po2 ON po2.observation_id = ecc5.evidence_observation_id WHERE ecc5.contact_id = cp.contact_id) AS observed_posts,
                (SELECT MAX(lo2.price_idr) FROM entity_contact_claim ecc6 JOIN listing_offer lo2 ON lo2.entity_id = ecc6.entity_id WHERE ecc6.contact_id = cp.contact_id) AS max_price_idr,
-               (SELECT GROUP_CONCAT(DISTINCT a.network_name) FROM entity_contact_claim ecc7 JOIN entity_agency_claim eac ON eac.entity_id = ecc7.entity_id JOIN agency a ON a.agency_id = eac.agency_id WHERE ecc7.contact_id = cp.contact_id) AS agencies
+               (SELECT GROUP_CONCAT(DISTINCT a.network_name) FROM entity_contact_claim ecc7 JOIN entity_agency_claim eac ON eac.entity_id = ecc7.entity_id JOIN agency a ON a.agency_id = eac.agency_id WHERE ecc7.contact_id = cp.contact_id) AS agencies,
+               (SELECT GROUP_CONCAT(DISTINCT NULLIF(a2.branch_name, '')) FROM entity_contact_claim ecc7b JOIN entity_agency_claim eac2 ON eac2.entity_id = ecc7b.entity_id JOIN agency a2 ON a2.agency_id = eac2.agency_id WHERE ecc7b.contact_id = cp.contact_id) AS agency_branches,
+               (SELECT ca.priority_tier FROM entity_contact_claim ecc8 JOIN commercial_assessment ca ON ca.entity_id = ecc8.entity_id WHERE ecc8.contact_id = cp.contact_id ORDER BY CASE ca.priority_tier WHEN 'P1_HIGH' THEN 0 WHEN 'P2_MEDIUM' THEN 1 WHEN 'P3_LOW' THEN 2 ELSE 3 END LIMIT 1) AS commercial_priority
         FROM contact_point cp
         LEFT JOIN entity_contact_claim ecc ON ecc.contact_id = cp.contact_id AND ecc.status != 'revoked'
         LEFT JOIN entity e ON e.entity_id = ecc.entity_id
@@ -332,19 +338,25 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
     csv_cols = [
         "master_category",
         "match_evidence",
+        "commercial_priority",
+        "source_channel",
         "phone_canonical",
         "whatsapp_url",
         "entity_names",
         "email",
+        "agency_network",
+        "agency_branch",
+        "service_areas",
+        "discovery_cities",
+        "total_listings",
+        "declared_listing_count",
+        "unique_offers",
+        "observed_posts",
+        "max_price_idr",
         "profile_url",
         "sample_post_url",
         "roles",
         "qualities",
-        "agencies",
-        "unique_offers",
-        "declared_listing_count",
-        "observed_posts",
-        "max_price_idr",
         "r123_agent_origin_id",
         "r123_name",
         "r123_city",
@@ -355,6 +367,56 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
         "r123_in_homeowner_lead",
     ]
     out_rows: list[dict[str, Any]] = []
+
+    def _parse_json_list_blobs(blobs_raw: str | None) -> list[str]:
+        vals: list[str] = []
+        seen_v: set[str] = set()
+        for blob in (blobs_raw or "").split("],["):
+            fixed = blob
+            if fixed and not fixed.startswith("["):
+                fixed = "[" + fixed
+            if fixed and not fixed.endswith("]"):
+                fixed = fixed + "]"
+            try:
+                for x in json.loads(fixed):
+                    s = str(x or "").strip()
+                    if s and s.lower() not in seen_v:
+                        seen_v.add(s.lower())
+                        vals.append(s)
+            except Exception:
+                pass
+        return vals
+
+    def _extract_rich_branch_and_area(excerpt: str, agencies: str, branches: str) -> tuple[str, str]:
+        ex = excerpt or ""
+        full_branch = branches or ""
+        extra_area = ""
+        # Brighton: "Saya agen properti Brighton Vision Gading Serpong (Business Manager). Wilayah: Gading Serpong - Tangerang."
+        m_br = re.search(r"Saya agen properti\s+(Brighton[^(.]{2,70})\s*\(", ex)
+        if m_br:
+            full_branch = m_br.group(1).strip()
+        m_wil = re.search(r"Wilayah:\s*([^.\n]{2,80})", ex)
+        if m_wil:
+            extra_area = m_wil.group(1).strip()
+        # PropNex: "Saya agen properti PropNex Platinum (...)"
+        m_pn = re.search(r"Saya agen properti\s+(PropNex\s+[^(.]{2,60})\s*\(", ex)
+        if m_pn:
+            full_branch = m_pn.group(1).strip()
+        # Discovery: "Saya agen properti Discovery Property <branch>."
+        m_dc = re.search(r"Saya agen properti\s+(Discovery Property[^.\n]{0,60})\.", ex)
+        if m_dc and not full_branch:
+            full_branch = m_dc.group(1).strip()
+        # Asia One: line right after phone is branch/area
+        if "Asia One Property" in (agencies or "") and not full_branch:
+            lines = [ln.strip() for ln in ex.splitlines() if ln.strip()]
+            for idx_l, ln in enumerate(lines):
+                if re.match(r"^\+?628\d{7,}$|^08\d{7,}$", ln) and idx_l + 1 < len(lines):
+                    cand = lines[idx_l + 1]
+                    if not cand.isdigit() and "properti" not in cand.lower():
+                        full_branch = f"Asia One {cand}"
+                        extra_area = cand
+                    break
+        return full_branch, extra_area
 
     for r in rows:
         p = r["canonical_value"]
@@ -406,23 +468,44 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
 
         counts[cat] += 1
         sample_url = (r["sample_post_url"] or "").split("?__cft__")[0].split("&__cft__")[0]
+        areas_list = _parse_json_list_blobs(r["areas_blobs"])
+        disc_list = _parse_json_list_blobs(r["disc_blobs"])
+        rich_branch, extra_area = _extract_rich_branch_and_area(
+            r["sample_excerpt"] or "", r["agencies"] or "", r["agency_branches"] or ""
+        )
+        if extra_area and extra_area.lower() not in {a.lower() for a in areas_list}:
+            areas_list.insert(0, extra_area)
+        if not areas_list:
+            specific_disc = [d for d in disc_list if d.lower() not in {"indonesia", "nasional", "custom"}]
+            areas_list = specific_disc
+        plats = sorted({x.strip() for x in (r["platforms"] or "").split(",") if x.strip()})
+        decl_cnt = int(r["declared_listing_count"]) if r["declared_listing_count"] is not None else None
+        uniq_off = int(r["unique_offers"] or 0)
+        total_lst = max(decl_cnt or 0, uniq_off)
+
         out_rows.append(
             {
                 "master_category": cat,
                 "match_evidence": evidence,
+                "commercial_priority": r["commercial_priority"] or "HOLD_REVIEW",
+                "source_channel": "+".join(plats) if plats else "unknown",
                 "phone_canonical": p,
                 "whatsapp_url": f"https://wa.me/{p}" if r["contact_type"] == "mobile_id" else "",
                 "entity_names": r["entity_names"] or "",
                 "email": em,
+                "agency_network": r["agencies"] or "",
+                "agency_branch": rich_branch,
+                "service_areas": "; ".join(areas_list),
+                "discovery_cities": "; ".join(disc_list),
+                "total_listings": total_lst,
+                "declared_listing_count": decl_cnt if decl_cnt is not None else "",
+                "unique_offers": uniq_off,
+                "observed_posts": r["observed_posts"] or 0,
+                "max_price_idr": r["max_price_idr"] or "",
                 "profile_url": r["profile_url"] or "",
                 "sample_post_url": sample_url,
                 "roles": "; ".join(roles),
                 "qualities": "; ".join(quals),
-                "agencies": r["agencies"] or "",
-                "unique_offers": r["unique_offers"] or 0,
-                "declared_listing_count": r["declared_listing_count"] if r["declared_listing_count"] is not None else "",
-                "observed_posts": r["observed_posts"] or 0,
-                "max_price_idr": r["max_price_idr"] or "",
                 "r123_agent_origin_id": matched_meta.get("agent_origin_id") or "",
                 "r123_name": (matched_meta.get("r123_name") or "").strip(),
                 "r123_city": matched_meta.get("r123_city") or "",
@@ -445,8 +528,11 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
     tmp_csv.write_bytes(raw_bytes)
     os.replace(tmp_csv, out_csv)
 
-    # Also write a standalone ultra-clean CSV containing ONLY STRICTLY_NEW_VERIFIED_AGENT
-    strict_rows = [row for row in out_rows if row["master_category"] == "STRICTLY_NEW_VERIFIED_AGENT"]
+    # Standalone ultra-clean CSV sorted by highest listing inventory first (total_listings DESC)
+    strict_rows = sorted(
+        [row for row in out_rows if row["master_category"] == "STRICTLY_NEW_VERIFIED_AGENT"],
+        key=lambda x: (-int(x["total_listings"] or 0), x["agency_network"], x["entity_names"]),
+    )
     strict_path = out_csv.with_name("strictly-new-verified-agents-latest.csv")
     buf2 = io.StringIO()
     w2 = csv.writer(buf2, quoting=csv.QUOTE_ALL, lineterminator="\r\n")

@@ -7,13 +7,16 @@ from typing import Any
 
 INDONESIAN_CITIES = [
     "Jakarta Selatan", "Jakarta Barat", "Jakarta Timur", "Jakarta Utara", "Jakarta Pusat", "Jakarta",
-    "Tangerang Selatan", "Tangerang", "BSD City", "BSD", "Bintaro", "Gading Serpong", "Alam Sutera",
-    "PIK 2", "PIK", "Bekasi", "Depok", "Bogor", "Cibubur", "Karawang", "Cikarang", "Serang",
-    "Bandung", "Cimahi", "Cirebon", "Tasikmalaya",
-    "Surabaya", "Sidoarjo", "Gresik", "Malang", "Kediri", "Jember",
-    "Semarang", "Yogyakarta", "Sleman", "Bantul", "Solo", "Surakarta", "Purwokerto", "Tegal", "Magelang",
-    "Bali", "Denpasar", "Canggu", "Ubud", "Badung",
-    "Medan", "Makassar", "Batam", "Pekanbaru", "Palembang", "Balikpapan", "Samarinda", "Banjarmasin", "Manado",
+    "Kelapa Gading", "Pantai Indah Kapuk", "PIK 2", "PIK", "Pluit", "Puri Indah", "Greenville",
+    "Pondok Indah", "Kemang", "Kebayoran", "Cilandak", "Menteng", "Sunter",
+    "Tangerang Selatan", "Tangerang", "BSD City", "BSD", "Bintaro", "Gading Serpong", "Alam Sutera", "Karawaci",
+    "Bekasi", "Harapan Indah", "Depok", "Cinere", "Bogor", "Sentul", "Cibubur", "Cibinong", "Karawang", "Cikarang", "Serang", "Cilegon",
+    "Bandung", "Cimahi", "Cirebon", "Tasikmalaya", "Sukabumi", "Purwakarta",
+    "Surabaya", "Citraland", "Pakuwon", "Sidoarjo", "Gresik", "Malang", "Batu", "Kediri", "Mojokerto", "Pasuruan", "Jember",
+    "Semarang", "Yogyakarta", "Jogja", "Sleman", "Bantul", "Solo", "Surakarta", "Purwokerto", "Tegal", "Magelang", "Kudus", "Salatiga",
+    "Bali", "Denpasar", "Canggu", "Ubud", "Badung", "Jimbaran", "Seminyak", "Sanur", "Kuta", "Nusa Dua",
+    "Medan", "Makassar", "Batam", "Pekanbaru", "Palembang", "Bandar Lampung", "Lampung", "Padang", "Jambi", "Bengkulu",
+    "Balikpapan", "Samarinda", "Banjarmasin", "Pontianak", "Manado", "Lombok", "Mataram", "Kupang", "Labuan Bajo",
 ]
 
 AGENCY_BRANDS = [
