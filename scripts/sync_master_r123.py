@@ -24,9 +24,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
 
-load_dotenv(Path(r"C:\Users\diedr\fb-scrapper\.env"))
+def _load_dotenv_simple(env_path: Path) -> None:
+    if not env_path.exists():
+        return
+    for line in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#") or "=" not in s:
+            continue
+        k, v = s.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+_load_dotenv_simple(Path(r"C:\Users\diedr\fb-scrapper\.env"))
 SSH_HOST = os.environ.get("R123_MASTER_SSH_HOST", "")
 DEFAULT_DB = Path(r"C:\Users\diedr\fb-scrapper\data\collector.db")
 DEFAULT_INDEX = Path(r"C:\Users\diedr\facebook-agent-research\known-phone-sha256.txt")

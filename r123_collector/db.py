@@ -320,6 +320,21 @@ class CollectorDB:
                 CREATE INDEX IF NOT EXISTS idx_account_match_entity
                     ON account_match (entity_id, checked_at DESC);
 
+                CREATE INDEX IF NOT EXISTS idx_account_match_contact
+                    ON account_match (contact_id, checked_at DESC);
+
+                CREATE INDEX IF NOT EXISTS idx_ecc_contact
+                    ON entity_contact_claim (contact_id, status);
+
+                CREATE INDEX IF NOT EXISTS idx_ecc_entity
+                    ON entity_contact_claim (entity_id, status);
+
+                CREATE INDEX IF NOT EXISTS idx_listing_offer_entity
+                    ON listing_offer (entity_id);
+
+                CREATE INDEX IF NOT EXISTS idx_entity_alias_entity_type
+                    ON entity_alias (entity_id, alias_type);
+
                 CREATE TABLE IF NOT EXISTS commercial_assessment (
                     assessment_id TEXT PRIMARY KEY,
                     entity_id TEXT NOT NULL UNIQUE REFERENCES entity(entity_id),
