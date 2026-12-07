@@ -479,12 +479,16 @@ class EntityResolver:
                 )
                 conn.execute(
                     """
-                    UPDATE review_task
+                    UPDATE OR IGNORE review_task
                     SET status = 'decided', decision = 'approve', reviewer = 'system:multi_offer_proof',
                         decision_note = ?, decided_at = ?
                     WHERE entity_id = ? AND reason_code = 'identity_verification_needed' AND status = 'pending'
                     """,
                     (f"Auto-verified via {unique_offers} distinct property offers.", now, entity_id),
+                )
+                conn.execute(
+                    "DELETE FROM review_task WHERE entity_id = ? AND reason_code = 'identity_verification_needed' AND status = 'pending'",
+                    (entity_id,),
                 )
 
             match_verdicts: list[dict[str, Any]] = []
@@ -894,12 +898,16 @@ class EntityResolver:
                     dec = "approve" if best_quality == "verified" else "reject"
                     conn.execute(
                         """
-                        UPDATE review_task
+                        UPDATE OR IGNORE review_task
                         SET status = 'decided', decision = ?, reviewer = 'system:reclassify',
                             decision_note = ?, decided_at = ?
                         WHERE entity_id = ? AND reason_code = 'identity_verification_needed' AND status = 'pending'
                         """,
                         (dec, f"Reclassified to {best_role}/{best_quality}", now, eid),
+                    )
+                    conn.execute(
+                        "DELETE FROM review_task WHERE entity_id = ? AND reason_code = 'identity_verification_needed' AND status = 'pending'",
+                        (eid,),
                     )
 
             linked_contacts = [
