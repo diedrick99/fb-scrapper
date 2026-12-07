@@ -193,11 +193,21 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
             FROM homeowner_lead
             WHERE wa_phone IS NOT NULL AND length(regexp_replace(wa_phone, '\\D', '', 'g')) >= 9
         ),
+        raw_matches AS (
+            SELECT ip.phone, TRUE AS exact_phone_match, ac.agent_origin_id
+            FROM input_phones ip
+            JOIN ac_norm ac ON ac.norm_phone = ip.phone
+            UNION ALL
+            SELECT ip.phone, FALSE AS exact_phone_match, ac.agent_origin_id
+            FROM input_phones ip
+            JOIN ac_norm ac ON ac.last9 = right(ip.phone, 9)
+            WHERE length(ip.phone) >= 9
+        ),
         matched_ac AS (
-            SELECT DISTINCT ON (ip.phone)
-                ip.phone,
-                (ac.norm_phone = ip.phone) AS exact_phone_match,
-                ac.agent_origin_id,
+            SELECT DISTINCT ON (rm.phone)
+                rm.phone,
+                rm.exact_phone_match,
+                rm.agent_origin_id,
                 sc.agent_name AS r123_name,
                 sc.city AS r123_city,
                 sc.agency_name AS r123_agency,
@@ -205,10 +215,9 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
                 sc.is_homeowner,
                 sc.subscription_tier,
                 sc.subscription_expired_date
-            FROM input_phones ip
-            JOIN ac_norm ac ON ac.norm_phone = ip.phone OR (length(ip.phone) >= 9 AND ac.last9 = right(ip.phone, 9))
-            LEFT JOIN agent_snapshot_current sc ON sc.agent_origin_id = ac.agent_origin_id
-            ORDER BY ip.phone, (ac.norm_phone = ip.phone) DESC, COALESCE(sc.has_active_subscription, FALSE) DESC, sc.agent_origin_id DESC
+            FROM raw_matches rm
+            LEFT JOIN agent_snapshot_current sc ON sc.agent_origin_id = rm.agent_origin_id
+            ORDER BY rm.phone, rm.exact_phone_match DESC, COALESCE(sc.has_active_subscription, FALSE) DESC, rm.agent_origin_id DESC
         )
         SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json) FROM (
             SELECT
