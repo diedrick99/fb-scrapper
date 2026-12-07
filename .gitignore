@@ -1,0 +1,26 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Secrets, browser sessions, and PII datasets (PLAN.md Section 19.2)
+.env
+.env.*
+!.env.example
+profiles/
+data/
+output/
+logs/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*known-phone*
+*.cookies*
+*.pckl
+STOP
+.scraper.lock

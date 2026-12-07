@@ -1,0 +1,80 @@
+# Default configuration for 1-agent R123 property prospect collection (PLAN.md v1.0)
+pipeline:
+  version: "1.0.0"
+  worker_id: "agent-01"
+  lease_seconds: 180
+  heartbeat_seconds: 20
+  max_job_attempts: 3
+  max_jobs_per_run: 50
+  max_scrolls_per_source: 12
+  max_discovery_depth: 3
+  max_new_sources_per_job: 15
+  scroll_delay_min_sec: 2.0
+  scroll_delay_max_sec: 4.5
+  source_delay_min_sec: 6.0
+  source_delay_max_sec: 12.0
+  min_adapter_coverage_ratio: 0.25
+
+paths:
+  db_path: "data/collector.db"
+  evidence_dir: "data/evidence"
+  export_dir: "output"
+  log_dir: "logs"
+  stop_file: "STOP"
+
+browser:
+  # mode: "persistent" (dedicated Chrome profile) or "cdp" (attach to open Chrome debug endpoint)
+  mode: "persistent"
+  profile_dir: "profiles/r123_agent_01"
+  channel: "chrome"
+  headless: false
+  cdp_url: ""
+  viewport_width: 1280
+  viewport_height: 900
+  locale: "id-ID"
+  timezone_id: "Asia/Jakarta"
+  page_timeout_ms: 35000
+
+account_index:
+  # Point to local read-only SHA-256 index via path below or .env (never commit index files to git).
+  sha256_path: "data/known-phone-sha256.txt"
+  meta_path: "data/known-phone-meta.json"
+  max_collection_age_hours: 36.0
+  max_handoff_age_hours: 24.0
+  min_expected_rows: 1
+
+discovery:
+  priority_regions:
+    - "Jabodetabek"
+    - "Bandung"
+    - "Surabaya"
+    - "Bali"
+    - "Semarang"
+    - "Yogyakarta"
+    - "Solo"
+  cities:
+    - "Jakarta"
+    - "Tangerang"
+    - "BSD"
+    - "Bintaro"
+    - "Bekasi"
+    - "Depok"
+    - "Bogor"
+    - "Bandung"
+    - "Surabaya"
+    - "Sidoarjo"
+    - "Malang"
+    - "Bali"
+    - "Denpasar"
+    - "Semarang"
+    - "Yogyakarta"
+    - "Solo"
+    - "Medan"
+    - "Makassar"
+    - "Batam"
+    - "Palembang"
+    - "Balikpapan"
+    - "Cirebon"
+    - "Purwokerto"
+    - "Karawang"
+    - "Cikarang"

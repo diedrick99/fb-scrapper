@@ -1,0 +1,400 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from playwright.async_api import async_playwright
+
+from r123_collector.account_index import AccountIndexError, AccountIndexService
+from r123_collector.adapters.agency_web import parse_agency_directory_html
+from r123_collector.adapters.facebook import read_facebook_snapshot
+from r123_collector.config import AccountIndexConfig, AppConfig
+from r123_collector.db import (
+    CollectorDB,
+    StaleLeaseError,
+    TabReservationConflictError,
+    utc_iso,
+    utc_now,
+)
+from r123_collector.evidence import EvidenceStore
+from r123_collector.exporter import HandoffExporter, sanitize_csv_cell
+from r123_collector.extractors import classify_business_role, extract_property_signals, parse_observed_date
+from r123_collector.normalizer import (
+    canonicalize_url,
+    extract_contacts_from_text_and_links,
+    fingerprint_sha256,
+    mask_phone,
+    normalize_contact_phone,
+)
+from r123_collector.resolver import EntityResolver
+from r123_collector.worker import SingleAgentOrchestrator
+
+
+def test_phone_normalization_landlines_and_boundary_safety() -> None:
+    assert normalize_contact_phone("0812-3456-7890") == ("mobile_id", "6281234567890")
+    assert normalize_contact_phone("+62 812 3456 7890") == ("mobile_id", "6281234567890")
+    assert normalize_contact_phone("006281234567890") == ("mobile_id", "6281234567890")
+    assert normalize_contact_phone("62081234567890") == ("mobile_id", "6281234567890")
+    assert normalize_contact_phone("o81234567890") == ("mobile_id", "6281234567890")
+    assert normalize_contact_phone("(021) 555-1234") == ("landline_id", "62215551234")
+    assert mask_phone("6281234567890") == "62812****7890"
+
+    text = "Dijual Rumah BSD Rp 850.000.000 LT 120 m2 LB 90 m2 Hubungi WA 0812-9999-8888 atau kantor 021-53123456"
+    links = [{"url": "https://l.facebook.com/l.php?u=https%3A%2F%2Fwa.me%2F6281377776666"}]
+    contacts = extract_contacts_from_text_and_links(text, links)
+    by_val = {c["canonical_value"]: c["contact_type"] for c in contacts}
+    assert by_val["6281299998888"] == "mobile_id"
+    assert by_val["6281377776666"] == "mobile_id"
+    assert by_val["622153123456"] == "landline_id"
+    assert "62850000000" not in by_val
+
+    kept = canonicalize_url("https://www.facebook.com/profile.php?id=10001234567&__cft__[0]=abc&fbclid=xyz")
+    assert "id=10001234567" in kept
+    assert "fbclid" not in kept and "__cft__" not in kept
+
+
+def test_role_classification_and_unknown_dates() -> None:
+    agent_v = classify_business_role("Budi Property", "Saya agen properti Ray White BSD. Dijual rumah cluster 2 lantai.")
+    assert agent_v["role_class"] == "agent" and agent_v["identity_quality"] == "verified"
+
+    seeking_v = classify_business_role("Andi", "Dicari agen properti untuk bantu jual rumah pribadi saya di Bintaro.")
+    assert seeking_v["identity_quality"] != "verified"
+    assert seeking_v["needs_review"] is True
+
+    dev_v = classify_business_role("Sinta", "Marketing in-house developer resmi Cluster Sakura. Dijual rumah baru.")
+    assert dev_v["role_class"] == "developer_inhouse"
+
+    owner_v = classify_business_role("Rudi", "Dijual rumah milik sendiri tanpa perantara di Bekasi.")
+    assert owner_v["role_class"] == "direct_owner" and owner_v["identity_quality"] == "rejected"
+
+    vendor_v = classify_business_role("Promo", "Jasa iklan Facebook & Instagram untuk bisnis anda.")
+    assert vendor_v["role_class"] == "vendor" and vendor_v["identity_quality"] == "rejected"
+
+    pub_at, raw, prec = parse_observed_date("tanggal tidak jelas")
+    assert pub_at is None and raw == "tanggal tidak jelas" and prec == "unknown"
+
+    pub2, _, prec2 = parse_observed_date("2 jam lalu")
+    assert pub2 is not None and prec2 == "relative_approx"
+
+    sig = extract_property_signals("Dijual Rumah Secondary BSD City Rp 2,4 M LT 120 m2 LB 140 m2 KT 4 SHM Ray White BSD")
+    assert sig["price_idr"] == 2_400_000_000
+    assert sig["land_area_m2"] == 120 and sig["building_area_m2"] == 140 and sig["bedrooms"] == 4
+    assert sig["agency_network"] == "Ray White"
+    assert "BSD City" in sig["service_areas"]
+
+
+def test_shared_contact_property_clustering_and_provenance(tmp_path: Path) -> None:
+    db = CollectorDB(tmp_path / "collector.db")
+    idx_file = tmp_path / "known.txt"
+    meta_file = tmp_path / "meta.json"
+    known_phone = "6281100009999"
+    idx_file.write_text(fingerprint_sha256(known_phone) + "\n", encoding="utf-8")
+    meta_file.write_text(json.dumps({"distinct_hashes": 1, "checked_at": utc_iso(), "source": "test"}), encoding="utf-8")
+
+    idx_svc = AccountIndexService(db, AccountIndexConfig(min_expected_rows=1))
+    idx_svc.load_from_files(idx_file, meta_file)
+    resolver = EntityResolver(db, account_index=idx_svc)
+
+    # Two distinct authors share one office mobile number -> must stay 2 entities and flag shared_contact.
+    r1 = resolver.ingest_extracted_post(
+        platform="facebook",
+        source_id=None,
+        job_id=None,
+        post_url="https://www.facebook.com/groups/123/posts/1001",
+        author_platform_id="id:1001",
+        author_name="Rina Ray White",
+        text="Saya agen properti Ray White BSD. Dijual Rumah Cluster BSD City Rp 2,5 M LT 120 LB 150 KT 4 WA 081200001111",
+        links=[],
+        published_at_raw="2 jam lalu",
+        discovery_city="Tangerang",
+        blob_id=None,
+        adapter_version="fb_dom_v2",
+    )
+    r2 = resolver.ingest_extracted_post(
+        platform="facebook",
+        source_id=None,
+        job_id=None,
+        post_url="https://www.facebook.com/groups/123/posts/1002",
+        author_platform_id="id:1002",
+        author_name="Dedi Ray White",
+        text="Saya property consultant Ray White BSD. Dijual Ruko BSD City Rp 3,8 M LT 90 LB 200 WA 081200001111",
+        links=[],
+        published_at_raw="1 jam lalu",
+        discovery_city="Tangerang",
+        blob_id=None,
+        adapter_version="fb_dom_v2",
+    )
+    assert r1["entity_id"] != r2["entity_id"]
+
+    with db.connect() as conn:
+        cp = conn.execute("SELECT is_shared_contact FROM contact_point WHERE canonical_value = '6281200001111'").fetchone()
+        assert cp["is_shared_contact"] == 1
+        rev = conn.execute("SELECT COUNT(*) FROM review_task WHERE reason_code = 'shared_business_contact'").fetchone()[0]
+        assert rev >= 1
+
+    # Same post with changed price -> 2 observations under 1 source_post, price history preserved.
+    resolver.ingest_extracted_post(
+        platform="facebook",
+        source_id=None,
+        job_id=None,
+        post_url="https://www.facebook.com/groups/123/posts/2001",
+        author_platform_id="id:2001",
+        author_name="Sari Property",
+        text="Saya agen properti Brighton PIK. Dijual Rumah PIK 2 Rp 2,2 M LT 100 LB 130 KT 3 WA 081300002222",
+        links=[],
+        published_at_raw="",
+        discovery_city="Jakarta",
+        blob_id=None,
+        adapter_version="fb_dom_v2",
+    )
+    resolver.ingest_extracted_post(
+        platform="facebook",
+        source_id=None,
+        job_id=None,
+        post_url="https://www.facebook.com/groups/123/posts/2001",
+        author_platform_id="id:2001",
+        author_name="Sari Property",
+        text="Saya agen properti Brighton PIK. Dijual Rumah PIK 2 Turun Harga Rp 2,0 M LT 100 LB 130 KT 3 WA 081300002222",
+        links=[],
+        published_at_raw="",
+        discovery_city="Jakarta",
+        blob_id=None,
+        adapter_version="fb_dom_v2",
+    )
+    with db.connect() as conn:
+        sp_cnt = conn.execute("SELECT COUNT(*) FROM source_post WHERE platform_post_id = 'facebook:post:2001'").fetchone()[0]
+        obs_cnt = conn.execute(
+            "SELECT COUNT(*) FROM post_observation po JOIN source_post sp ON sp.source_post_id = po.source_post_id WHERE sp.platform_post_id = 'facebook:post:2001'"
+        ).fetchone()[0]
+        assert sp_cnt == 1 and obs_cnt == 2
+
+
+def test_20_worker_concurrency_fencing_reclaim_outbox_and_tab_reservation(tmp_path: Path) -> None:
+    """Implements PLAN.md Section 16.4 parallel fixture stress test."""
+    db = CollectorDB(tmp_path / "parallel.db")
+    src = db.upsert_source(
+        platform="facebook",
+        canonical_source_id="group:999",
+        canonical_url="https://www.facebook.com/groups/999",
+        source_type="facebook_group",
+    )
+
+    # Duplicate discovery enqueues yield exactly one job per job_key.
+    _, c1 = db.enqueue_job(source_id=src["source_id"], platform="facebook", canonical_source_id="group:999", job_type="fb_group_feed", window_key="2026-12-07")
+    _, c2 = db.enqueue_job(source_id=src["source_id"], platform="facebook", canonical_source_id="group:999", job_type="fb_group_feed", window_key="2026-12-07")
+    assert c1 is True and c2 is False
+
+    for i in range(19):
+        db.enqueue_job(
+            source_id=src["source_id"],
+            platform="facebook",
+            canonical_source_id=f"group:{1000 + i}",
+            job_type="fb_group_feed",
+            window_key="2026-12-07",
+        )
+
+    def worker_claim(idx: int) -> str | None:
+        job = db.claim_next_job(f"worker-{idx}", lease_seconds=60)
+        return job["job_id"] if job else None
+
+    with ThreadPoolExecutor(max_workers=20) as pool:
+        claimed_ids = list(pool.map(worker_claim, range(20)))
+
+    non_null = [jid for jid in claimed_ids if jid]
+    assert len(non_null) == 20
+    assert len(set(non_null)) == 20
+
+    # Simulate worker crash & lease expiry -> reclaim -> stale worker commit MUST be rejected!
+    target_job_id = non_null[0]
+    with db.connect(immediate=True) as conn:
+        past = utc_iso(utc_now() - timedelta(seconds=10))
+        conn.execute("UPDATE crawl_job SET lease_expires_at = ? WHERE job_id = ?", (past, target_job_id))
+        stale_row = dict(conn.execute("SELECT * FROM crawl_job WHERE job_id = ?", (target_job_id,)).fetchone())
+
+    reclaimed = db.reclaim_expired_leases(backoff_seconds=0)
+    assert reclaimed == 1
+
+    with db.connect(immediate=True) as conn:
+        conn.execute("UPDATE crawl_job SET available_at = ? WHERE job_id = ?", (utc_iso(utc_now() - timedelta(seconds=1)), target_job_id))
+
+    new_claim = db.claim_next_job("worker-recovery", lease_seconds=120)
+    assert new_claim is not None and new_claim["job_id"] == target_job_id
+    assert int(new_claim["lease_generation"]) == int(stale_row["lease_generation"]) + 1
+
+    # Stale worker heartbeat returns False & commit raises StaleLeaseError.
+    assert db.heartbeat_job(target_job_id, stale_row["worker_id"], int(stale_row["lease_generation"])) is False
+    with pytest.raises(StaleLeaseError):
+        db.complete_job(
+            job_id=target_job_id,
+            worker_id=stale_row["worker_id"],
+            lease_generation=int(stale_row["lease_generation"]),
+            checkpoint={"bad": True},
+        )
+
+    # Tab reservation prevents two workers navigating the same work tab simultaneously.
+    res1 = db.reserve_tab(
+        broker_id="broker-01",
+        tab_id="work-tab-01",
+        job_id=new_claim["job_id"],
+        worker_id="worker-recovery",
+        lease_generation=int(new_claim["lease_generation"]),
+        expected_url="https://www.facebook.com/groups/999",
+    )
+    with pytest.raises(TabReservationConflictError):
+        db.reserve_tab(
+            broker_id="broker-01",
+            tab_id="work-tab-01",
+            job_id=non_null[1],
+            worker_id="other-worker",
+            lease_generation=1,
+            expected_url="https://www.facebook.com/groups/1000",
+        )
+    db.release_tab(res1)
+
+    # Atomic completion with outbox dispatch.
+    db.complete_job(
+        job_id=new_claim["job_id"],
+        worker_id="worker-recovery",
+        lease_generation=int(new_claim["lease_generation"]),
+        checkpoint={"done": True},
+        outbox_events=[
+            {
+                "event_key": "disc:group:7777:2026-12-07",
+                "event_type": "DISCOVER_SOURCE",
+                "payload": {
+                    "platform": "facebook",
+                    "canonical_source_id": "group:7777",
+                    "canonical_url": "https://www.facebook.com/groups/7777",
+                    "source_type": "facebook_group",
+                    "job_type": "fb_group_feed",
+                    "window_key": "2026-12-07",
+                },
+            }
+        ],
+    )
+    orch = SingleAgentOrchestrator(AppConfig(), db, EvidenceStore(tmp_path / "ev"))
+    assert orch.dispatch_pending_outbox() == 1
+    assert orch.dispatch_pending_outbox() == 0
+
+
+def test_account_index_stale_gate_csv_injection_and_handoff_idempotency(tmp_path: Path) -> None:
+    cfg = AppConfig()
+    cfg.paths.export_dir = str(tmp_path / "out")
+    db = CollectorDB(tmp_path / "export.db")
+
+    # Empty/invalid index must fail loudly.
+    empty_file = tmp_path / "empty.txt"
+    empty_file.write_text("", encoding="utf-8")
+    idx_svc = AccountIndexService(db, AccountIndexConfig(min_expected_rows=1))
+    with pytest.raises(AccountIndexError):
+        idx_svc.load_from_files(empty_file)
+
+    # Stale index (>24h) blocks handoff export.
+    stale_idx = tmp_path / "stale.txt"
+    stale_meta = tmp_path / "stale_meta.json"
+    stale_idx.write_text(fingerprint_sha256("6281100001111") + "\n", encoding="utf-8")
+    stale_meta.write_text(
+        json.dumps({"distinct_hashes": 1, "checked_at": utc_iso(utc_now() - timedelta(hours=40)), "source": "test"}),
+        encoding="utf-8",
+    )
+    idx_svc.load_from_files(stale_idx, stale_meta)
+    exporter = HandoffExporter(cfg, db, account_index=idx_svc)
+    with pytest.raises(RuntimeError, match="freshness gate"):
+        exporter.export_batch(campaign="test_camp")
+
+    # Fresh index allows export; verify formula injection protection, suppression, and idempotent handoff.
+    fresh_meta = tmp_path / "fresh_meta.json"
+    fresh_meta.write_text(json.dumps({"distinct_hashes": 1, "checked_at": utc_iso(), "source": "test"}), encoding="utf-8")
+    idx_svc.load_from_files(stale_idx, fresh_meta)
+
+    resolver = EntityResolver(db, account_index=idx_svc)
+    resolver.ingest_extracted_post(
+        platform="agency_web",
+        source_id=None,
+        job_id=None,
+        post_url="https://agency.example/a1",
+        author_platform_id="web:a1",
+        author_name="=CMD('calc') Agent",
+        text="Saya agen properti Ray White Jakarta. Dijual Rumah Rp 3 M LT 150 LB 200 WA 081255554444",
+        links=[],
+        published_at_raw="2026-12-07T02:00:00Z",
+        discovery_city="Jakarta",
+        blob_id=None,
+        adapter_version="agency_web_v1",
+    )
+    resolver.ingest_extracted_post(
+        platform="agency_web",
+        source_id=None,
+        job_id=None,
+        post_url="https://agency.example/a2",
+        author_platform_id="web:a2",
+        author_name="Suppressed Agent",
+        text="Saya agen properti Brighton Bandung. Dijual Ruko Rp 2 M WA 081366665555",
+        links=[],
+        published_at_raw="2026-12-07T02:00:00Z",
+        discovery_city="Bandung",
+        blob_id=None,
+        adapter_version="agency_web_v1",
+    )
+    db.add_suppression(contact_canonical="6281366665555", reason="dnc_request")
+
+    batch1 = exporter.export_batch(campaign="test_camp", policy_period="2026-12")
+    assert batch1["manifest"]["counts"]["ready_prospects"] == 1
+    assert batch1["manifest"]["counts"]["excluded"]["suppressed"] == 1
+    csv_text = Path(batch1["manifest"]["files"]["ready_csv"]["path"]).read_text(encoding="utf-8-sig")
+    assert "'=CMD('calc') Agent" in csv_text
+    assert sanitize_csv_cell("+123") == "'+123"
+
+    # Re-running export in same campaign + period must NOT hand off the same entity twice.
+    batch2 = exporter.export_batch(campaign="test_camp", policy_period="2026-12")
+    assert batch2["manifest"]["counts"]["ready_prospects"] == 0
+    assert batch2["manifest"]["counts"]["excluded"]["already_handed_off"] == 1
+
+
+def test_facebook_story_message_adapter_and_agency_web_parser() -> None:
+    html = """
+    <html><body><main role="main">
+      <div role="article">
+        <h2><a href="https://www.facebook.com/profile.php?id=9001">Nadia Property</a></h2>
+        <div data-ad-rendering-role="story_message">
+          Saya agen properti Brighton BSD. Dijual Rumah Cluster BSD City Rp 2,1 M WA 0812-7777-8888
+        </div>
+        <a href="https://www.facebook.com/groups/555/posts/8888" aria-label="2 jam lalu">2j</a>
+        <form><div dir="auto">Komentar pencari rumah 089911112222</div></form>
+      </div>
+    </main></body></html>
+    """
+
+    async def _run() -> dict:
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True)
+            page = await browser.new_page()
+            await page.set_content(html)
+            snap = await read_facebook_snapshot(page)
+            await browser.close()
+            return snap
+
+    snap = asyncio.run(_run())
+    assert len(snap["messages"]) == 1
+    assert snap["messages"][0]["author"] == "Nadia Property"
+    assert "story_message" not in snap["messages"][0]["text"]
+    assert "0812-7777-8888" in snap["messages"][0]["text"]
+    assert "089911112222" not in snap["messages"][0]["text"]
+
+    agency_html = """
+    <html><head><title>Ray White BSD Agents</title></head><body>
+      <article class="agent-card" data-agent-id="rw-1">
+        <h2 class="agent-name">Hendra Wijaya</h2>
+        <p>Property Consultant Ray White BSD. Hubungi 0812-3333-4444</p>
+        <a href="https://wa.me/6281233334444">WhatsApp</a>
+      </article>
+    </body></html>
+    """
+    parsed = parse_agency_directory_html(agency_html, "https://raywhite.example/bsd")
+    assert len(parsed["messages"]) == 1
+    assert parsed["messages"][0]["author"] == "Hendra Wijaya"

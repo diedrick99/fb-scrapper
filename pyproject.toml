@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "r123-collector"
+version = "1.0.0"
+description = "Evidence-backed property agent collection, entity resolution, R123 account matching, and handoff pipeline."
+requires-python = ">=3.11"
+dependencies = [
+    "playwright==1.49.1",
+    "httpx==0.28.1",
+    "beautifulsoup4==4.12.3",
+    "pydantic==2.10.4",
+    "PyYAML==6.0.2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==8.3.4"]
+
+[project.scripts]
+r123-collect = "r123_collector.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["r123_collector*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
