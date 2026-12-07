@@ -307,44 +307,50 @@ class SingleAgentOrchestrator:
         max_scrolls: int | None = None,
         allow_stale_index: bool = False,
         platforms: list[str] | None = None,
+        continuous: bool = False,
+        idle_sleep_seconds: int = 120,
     ) -> tuple[int, dict[str, Any]]:
-        """Run 1 scraping agent over queued jobs with lease recovery, health gates, and checkpoints."""
+        """Run 1 scraping agent over queued jobs (single batch or continuous loop with safety stops)."""
         reclaimed = self.db.reclaim_expired_leases()
         if reclaimed:
             logger.info("Reclaimed %d expired lease(s) before starting.", reclaimed)
         self.dispatch_pending_outbox()
 
-        if self.account_index and not allow_stale_index:
-            fresh, detail = self.account_index.is_fresh(for_handoff=False)
-            if not fresh:
-                return EXIT_PAUSED_OR_STALE, {
-                    "status": "paused_stale_index",
-                    "exit_code": EXIT_PAUSED_OR_STALE,
-                    "detail": detail,
-                }
-
-        limit_jobs = max_jobs if max_jobs is not None else self.cfg.pipeline.max_jobs_per_run
+        limit_jobs = None if continuous else (max_jobs if max_jobs is not None else self.cfg.pipeline.max_jobs_per_run)
         scroll_limit = max_scrolls if max_scrolls is not None else self.cfg.pipeline.max_scrolls_per_source
 
         broker: BrowserBroker | None = None
         summary = {
             "worker_id": self.worker_id,
+            "continuous": continuous,
             "reclaimed_leases": reclaimed,
             "jobs_attempted": 0,
             "jobs_succeeded": 0,
             "jobs_paused": 0,
             "jobs_failed": 0,
             "outbox_dispatched": 0,
+            "cities_auto_seeded": 0,
             "stop_reason": "",
         }
         exit_code = EXIT_OK
+        seeded_city_idx = 0
 
         try:
-            while summary["jobs_attempted"] < limit_jobs:
+            while limit_jobs is None or summary["jobs_attempted"] < limit_jobs:
                 stopped, stop_reason = self._stop_requested()
                 if stopped:
                     summary["stop_reason"] = stop_reason
                     break
+
+                if self.account_index and not allow_stale_index:
+                    fresh, detail = self.account_index.is_fresh(for_handoff=False)
+                    if not fresh:
+                        summary["stop_reason"] = detail
+                        exit_code = EXIT_PAUSED_OR_STALE
+                        break
+
+                self.db.reclaim_expired_leases()
+                self.dispatch_pending_outbox()
 
                 job = self.db.claim_next_job(
                     self.worker_id,
@@ -352,7 +358,36 @@ class SingleAgentOrchestrator:
                     platforms=platforms,
                 )
                 if not job:
-                    break
+                    if not continuous:
+                        break
+                    # Auto-seed next city from config.discovery.cities when queue is empty.
+                    cities = self.cfg.discovery.cities
+                    seeded_any = False
+                    while seeded_city_idx < len(cities):
+                        city = cities[seeded_city_idx]
+                        seeded_city_idx += 1
+                        res = seed_facebook_city_queries(
+                            self.db, [city], max_attempts=self.cfg.pipeline.max_job_attempts
+                        )
+                        if res["new_jobs_created"] > 0:
+                            summary["cities_auto_seeded"] += 1
+                            logger.info("Auto-seeded city '%s' (%d new jobs).", city, res["new_jobs_created"])
+                            seeded_any = True
+                            break
+                    if seeded_any:
+                        continue
+                    # Reset city cursor for a new UTC day window after idling.
+                    logger.info("Queue drained across all configured cities; sleeping %ds before re-checking.", idle_sleep_seconds)
+                    for _ in range(max(1, idle_sleep_seconds // 5)):
+                        stopped, stop_reason = self._stop_requested()
+                        if stopped:
+                            summary["stop_reason"] = stop_reason
+                            break
+                        await asyncio.sleep(5)
+                    if summary["stop_reason"]:
+                        break
+                    seeded_city_idx = 0
+                    continue
 
                 summary["jobs_attempted"] += 1
                 source = self.db.get_source(job["source_id"]) if job.get("source_id") else None
@@ -467,11 +502,14 @@ class SingleAgentOrchestrator:
                     )
                     summary["jobs_failed"] += 1
 
-                if summary["jobs_attempted"] < limit_jobs and source["platform"] == "facebook":
+                if (limit_jobs is None or summary["jobs_attempted"] < limit_jobs) and source["platform"] == "facebook":
                     pause = random.uniform(
                         self.cfg.pipeline.source_delay_min_sec,
                         self.cfg.pipeline.source_delay_max_sec,
                     )
+                    if continuous and summary["jobs_attempted"] % 15 == 0:
+                        pause += random.uniform(25.0, 45.0)
+                        logger.info("Periodic session cooldown (%.1fs) after %d jobs.", pause, summary["jobs_attempted"])
                     await asyncio.sleep(pause)
         finally:
             if broker is not None:

@@ -121,6 +121,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_run = sub.add_parser("run", parents=[common], help="Spin up 1 scraping agent to process queued jobs with leases & checkpoints.")
     p_run.add_argument("--max-jobs", type=int, default=None)
     p_run.add_argument("--max-scrolls", type=int, default=None)
+    p_run.add_argument("--continuous", action="store_true", help="Run continuously across queued jobs and auto-seed cities until paused/stopped.")
+    p_run.add_argument("--idle-sleep", type=int, default=120, help="Seconds to sleep when queue is drained in continuous mode.")
     p_run.add_argument("--cdp-url", default="", help="Attach to open Chrome debug endpoint (e.g. http://127.0.0.1:9222).")
     p_run.add_argument("--headless", action="store_true", help="Run persistent profile headless.")
     p_run.add_argument("--platform", action="append", choices=["facebook", "agency_web"], default=None)
@@ -255,6 +257,8 @@ def main(argv: list[str] | None = None) -> int:
                 max_scrolls=args.max_scrolls,
                 allow_stale_index=args.allow_stale_index,
                 platforms=args.platform,
+                continuous=args.continuous,
+                idle_sleep_seconds=args.idle_sleep,
             )
         )
         _emit(payload, args.as_json)
