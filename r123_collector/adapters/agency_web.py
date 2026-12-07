@@ -125,6 +125,13 @@ async def fetch_agency_directory_posts(url: str, timeout_sec: float = 35.0) -> d
     }
     async with httpx.AsyncClient(timeout=timeout_sec, follow_redirects=True, headers=headers) as client:
         resp = await client.get(url)
+        if resp.status_code == 404 and "arebihome.com" in url.lower():
+            return {
+                "url": str(resp.url),
+                "title": "404",
+                "messages": [],
+                "discovered_groups": [],
+            }
         resp.raise_for_status()
         body = resp.text
         final_url = str(resp.url)
