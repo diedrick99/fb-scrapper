@@ -207,6 +207,7 @@ class CollectorDB:
                     service_areas_json TEXT NOT NULL DEFAULT '[]',
                     discovery_cities_json TEXT NOT NULL DEFAULT '[]',
                     merged_into_entity_id TEXT REFERENCES entity(entity_id),
+                    declared_listing_count INTEGER,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -399,6 +400,10 @@ class CollectorDB:
                 );
                 """
             )
+            # Safe idempotent migration for existing databases
+            ent_cols = {r[1] for r in conn.execute("PRAGMA table_info(entity)").fetchall()}
+            if "declared_listing_count" not in ent_cols:
+                conn.execute("ALTER TABLE entity ADD COLUMN declared_listing_count INTEGER")
             self._ensure_default_policies(conn)
 
     def _ensure_default_policies(self, conn: sqlite3.Connection) -> None:

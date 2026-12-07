@@ -126,6 +126,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--cdp-url", default="", help="Attach to open Chrome debug endpoint (e.g. http://127.0.0.1:9222).")
     p_run.add_argument("--headless", action="store_true", help="Run persistent profile headless.")
     p_run.add_argument("--platform", action="append", choices=["facebook", "agency_web"], default=None)
+    p_run.add_argument("--worker-id", default="", help="Override worker_id (e.g. agency-web-01 for parallel web worker).")
     p_run.add_argument("--allow-stale-index", action="store_true", help="Allow collection even if R123 index is stale/missing.")
 
     sub.add_parser("status", parents=[common], help="Show funnel metrics, queue counts, shared contacts, and index age.")
@@ -251,6 +252,8 @@ def main(argv: list[str] | None = None) -> int:
             cfg.browser.cdp_url = args.cdp_url
         if args.headless:
             cfg.browser.headless = True
+        if args.worker_id:
+            cfg.pipeline.worker_id = args.worker_id
         idx_svc, _ = _load_index_if_configured(db, cfg)
         orch = SingleAgentOrchestrator(cfg, db, evidence, account_index=idx_svc)
         code, payload = asyncio.run(
@@ -284,6 +287,7 @@ def main(argv: list[str] | None = None) -> int:
                        (SELECT ea.alias_value FROM entity_contact_claim ecc2 JOIN entity_alias ea ON ea.entity_id = ecc2.entity_id WHERE ecc2.contact_id = cp.contact_id AND ea.alias_type = 'profile_url' LIMIT 1) AS profile_url_stored,
                        (SELECT ea.alias_value FROM entity_contact_claim ecc3 JOIN entity_alias ea ON ea.entity_id = ecc3.entity_id WHERE ecc3.contact_id = cp.contact_id AND ea.alias_type = 'facebook_author_id' LIMIT 1) AS fb_author_id,
                        (SELECT COUNT(DISTINCT lo.offer_id) FROM entity_contact_claim ecc4 JOIN listing_offer lo ON lo.entity_id = ecc4.entity_id WHERE ecc4.contact_id = cp.contact_id) AS unique_offers,
+                       MAX(e.declared_listing_count) AS declared_listing_count,
                        (SELECT COUNT(DISTINCT po.source_post_id) FROM entity_contact_claim ecc5 JOIN post_observation po ON po.observation_id = ecc5.evidence_observation_id WHERE ecc5.contact_id = cp.contact_id) AS observed_posts,
                        (SELECT am.match_status FROM account_match am WHERE am.contact_id = cp.contact_id ORDER BY am.checked_at DESC, am.rowid DESC LIMIT 1) AS r123_match_status
                 FROM contact_point cp
@@ -333,6 +337,7 @@ def main(argv: list[str] | None = None) -> int:
                         "entity_names": r["entity_names"] or "",
                         "profile_url": prof,
                         "unique_offers": r["unique_offers"] or 0,
+                        "declared_listing_count": r["declared_listing_count"],
                         "observed_posts": r["observed_posts"] or 0,
                         "roles": roles,
                     }

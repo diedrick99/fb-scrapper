@@ -11,7 +11,7 @@ import pytest
 from playwright.async_api import async_playwright
 
 from r123_collector.account_index import AccountIndexError, AccountIndexService
-from r123_collector.adapters.agency_web import parse_agency_directory_html
+from r123_collector.adapters.agency_web import parse_agency_directory_html, parse_agency_directory_json
 from r123_collector.adapters.facebook import read_facebook_snapshot
 from r123_collector.config import AccountIndexConfig, AppConfig
 from r123_collector.db import (
@@ -453,6 +453,35 @@ def test_facebook_story_message_adapter_and_agency_web_parser() -> None:
     parsed = parse_agency_directory_html(agency_html, "https://raywhite.example/bsd")
     assert len(parsed["messages"]) == 1
     assert parsed["messages"][0]["author"] == "Hendra Wijaya"
+
+    propnex_json = json.dumps(
+        {
+            "data": [
+                {
+                    "agent_hq_id": 719,
+                    "actname": "CHRISTO PROPNEX",
+                    "bizname": "CHRISTO",
+                    "phone": "082234000340",
+                    "email": "christo@example.com",
+                    "branch": "Citraland",
+                    "address": "Sidoarjo",
+                    "active_title": "Associate",
+                    "active_listing": 42,
+                },
+                {
+                    "agent_hq_id": 999,
+                    "actname": "HQ Hotline",
+                    "phone": "628113009817",
+                    "branch": "HQ",
+                },
+            ]
+        }
+    )
+    pn = parse_agency_directory_json(propnex_json, "https://newapi.propnex.id/api/agent-search?pageno=0")
+    assert len(pn["messages"]) == 1
+    assert pn["messages"][0]["author"] == "CHRISTO PROPNEX"
+    assert pn["messages"][0]["declared_listing_count"] == 42
+    assert "propnexplus.com/citraland/christo" in pn["messages"][0]["profile_url"]
 
 
 def test_multi_offer_behavioral_promotion_and_owner_guard(tmp_path: Path) -> None:

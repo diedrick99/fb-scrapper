@@ -332,6 +332,7 @@ class SingleAgentOrchestrator:
                 author_platform_id=msg.get("author_platform_id") or "",
                 author_name=msg.get("author") or "",
                 profile_url=msg.get("profile_url") or msg.get("post_url") or url,
+                declared_listing_count=msg.get("declared_listing_count"),
                 text=msg.get("text") or "",
                 links=msg.get("links") or [],
                 published_at_raw="",
@@ -408,6 +409,10 @@ class SingleAgentOrchestrator:
                 )
                 if not job:
                     if not continuous:
+                        break
+                    # Only auto-seed Facebook cities when Facebook platform is included.
+                    if platforms and "facebook" not in platforms:
+                        logger.info("Queue drained for platforms=%s; stopping cleanly.", platforms)
                         break
                     # Auto-seed next city from config.discovery.cities when queue is empty.
                     cities = self.cfg.discovery.cities
@@ -551,15 +556,18 @@ class SingleAgentOrchestrator:
                     )
                     summary["jobs_failed"] += 1
 
-                if (limit_jobs is None or summary["jobs_attempted"] < limit_jobs) and source["platform"] == "facebook":
-                    pause = random.uniform(
-                        self.cfg.pipeline.source_delay_min_sec,
-                        self.cfg.pipeline.source_delay_max_sec,
-                    )
-                    if continuous and summary["jobs_attempted"] % 15 == 0:
-                        pause += random.uniform(25.0, 45.0)
-                        logger.info("Periodic session cooldown (%.1fs) after %d jobs.", pause, summary["jobs_attempted"])
-                    await asyncio.sleep(pause)
+                if limit_jobs is None or summary["jobs_attempted"] < limit_jobs:
+                    if source["platform"] == "facebook":
+                        pause = random.uniform(
+                            self.cfg.pipeline.source_delay_min_sec,
+                            self.cfg.pipeline.source_delay_max_sec,
+                        )
+                        if continuous and summary["jobs_attempted"] % 15 == 0:
+                            pause += random.uniform(25.0, 45.0)
+                            logger.info("Periodic session cooldown (%.1fs) after %d jobs.", pause, summary["jobs_attempted"])
+                        await asyncio.sleep(pause)
+                    elif source["platform"] == "agency_web":
+                        await asyncio.sleep(random.uniform(0.25, 0.55))
         finally:
             if broker is not None:
                 await broker.stop()

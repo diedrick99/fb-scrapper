@@ -46,6 +46,7 @@ class EntityResolver:
         author_platform_id: str,
         author_name: str,
         profile_url: str = "",
+        declared_listing_count: int | None = None,
         role_verdict: dict[str, Any],
         service_areas: list[str],
         discovery_city: str,
@@ -83,8 +84,9 @@ class EntityResolver:
                     """
                     INSERT INTO entity (
                         entity_id, entity_type, display_name, role_class, role_reasons_json,
-                        identity_quality, service_areas_json, discovery_cities_json, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        identity_quality, service_areas_json, discovery_cities_json,
+                        declared_listing_count, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         entity_id,
@@ -95,6 +97,7 @@ class EntityResolver:
                         role_verdict["identity_quality"],
                         json.dumps(service_areas, ensure_ascii=False),
                         json.dumps([discovery_city] if discovery_city else [], ensure_ascii=False),
+                        declared_listing_count,
                         now,
                         now,
                     ),
@@ -126,11 +129,17 @@ class EntityResolver:
                     else cur_ent["role_class"]
                 )
                 display_name = cur_ent["display_name"] or author_name
+                cur_decl = cur_ent["declared_listing_count"] if "declared_listing_count" in cur_ent.keys() else None
+                if declared_listing_count is not None:
+                    new_decl = max(int(cur_decl or 0), int(declared_listing_count))
+                else:
+                    new_decl = cur_decl
                 conn.execute(
                     """
                     UPDATE entity
                     SET display_name = ?, role_class = ?, role_reasons_json = ?,
-                        identity_quality = ?, service_areas_json = ?, discovery_cities_json = ?, updated_at = ?
+                        identity_quality = ?, service_areas_json = ?, discovery_cities_json = ?,
+                        declared_listing_count = ?, updated_at = ?
                     WHERE entity_id = ?
                     """,
                     (
@@ -140,6 +149,7 @@ class EntityResolver:
                         new_quality,
                         json.dumps(merged_areas, ensure_ascii=False),
                         json.dumps(merged_disc, ensure_ascii=False),
+                        new_decl,
                         now,
                         entity_id,
                     ),
@@ -576,9 +586,14 @@ class EntityResolver:
                 need = "Hold until identity and contact ownership are confirmed."
             else:
                 points = 0
-                if unique_offers >= 3:
+                declared_listings = ent["declared_listing_count"] if "declared_listing_count" in ent.keys() else None
+                effective_listings = max(int(unique_offers or 0), int(declared_listings or 0))
+                if effective_listings >= 10:
+                    points += 4
+                    reasons.append(f"high_listing_portfolio:{effective_listings}_listings")
+                elif effective_listings >= 3:
                     points += 3
-                    reasons.append(f"active_inventory:{unique_offers}_unique_offers")
+                    reasons.append(f"active_inventory:{effective_listings}_listings")
                 elif unique_offers >= 2:
                     points += 2
                     reasons.append(f"multi_offer_agent:{unique_offers}_unique_offers")
@@ -679,6 +694,7 @@ class EntityResolver:
         blob_id: str | None,
         adapter_version: str,
         profile_url: str = "",
+        declared_listing_count: int | None = None,
     ) -> dict[str, Any]:
         """Full deterministic resolution pipeline for one observed post."""
         observed_at = utc_iso()
@@ -716,6 +732,7 @@ class EntityResolver:
             author_platform_id=author_platform_id,
             author_name=author_name,
             profile_url=profile_url,
+            declared_listing_count=declared_listing_count,
             role_verdict=verdict,
             service_areas=signals["service_areas"],
             discovery_city=discovery_city,
