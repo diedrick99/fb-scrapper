@@ -413,6 +413,31 @@ class CollectorDB:
                     detail_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS super_confident_audit (
+                    phone_canonical TEXT PRIMARY KEY,
+                    entity_names TEXT DEFAULT '',
+                    email TEXT DEFAULT '',
+                    agency_network TEXT DEFAULT '',
+                    agency_branch TEXT DEFAULT '',
+                    service_areas TEXT DEFAULT '',
+                    total_listings INTEGER NOT NULL DEFAULT 0,
+                    source_channel TEXT DEFAULT '',
+                    profile_url TEXT DEFAULT '',
+                    sample_post_url TEXT DEFAULT '',
+                    master_r123_category TEXT NOT NULL,
+                    r123_master_proof TEXT NOT NULL,
+                    ai_verdict TEXT NOT NULL,
+                    is_genuine_property_agent INTEGER NOT NULL DEFAULT 0,
+                    buy_likelihood_score INTEGER NOT NULL DEFAULT 0,
+                    evidence_proof TEXT NOT NULL,
+                    rejection_reason TEXT DEFAULT '',
+                    audited_by TEXT NOT NULL,
+                    audited_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_sca_verdict
+                    ON super_confident_audit (ai_verdict, total_listings DESC);
                 """
             )
             # Safe idempotent migration for existing databases
