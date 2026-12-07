@@ -209,6 +209,45 @@ def canonicalize_url(raw_url: str) -> str:
     return urlunparse((parsed.scheme.lower(), parsed.netloc.lower(), path, "", new_query, ""))
 
 
+def build_profile_url(platform: str, author_platform_id: str = "", raw_profile_url: str = "") -> str:
+    """Build a clean, clickable profile URL from platform author ID or observed profile link."""
+    aid = (author_platform_id or "").strip()
+    raw = (raw_profile_url or "").strip()
+
+    if platform == "facebook":
+        if aid.startswith("id:") or aid.startswith("user:"):
+            uid = aid.split(":", 1)[1].strip()
+            if uid.isdigit():
+                return f"https://www.facebook.com/profile.php?id={uid}"
+        if aid.startswith("path:"):
+            path = aid.split(":", 1)[1].strip()
+            if path.startswith("/"):
+                if path.startswith("/marketplace/profile/"):
+                    return f"https://www.facebook.com{path}"
+                if not re.match(r"^/(?:groups|search|hashtag|photo|watch|reel|stories|pages)\b", path, re.I):
+                    return f"https://www.facebook.com{path}"
+        if raw:
+            try:
+                canon = canonicalize_url(raw)
+                parsed = urlparse(canon)
+                m_user = re.search(r"/groups/[^/]+/user/(\d+)", parsed.path)
+                if m_user:
+                    return f"https://www.facebook.com/profile.php?id={m_user.group(1)}"
+                if re.match(r"^/groups/[^/]+/?$", parsed.path):
+                    return ""
+                return canon
+            except ValueError:
+                return ""
+        return ""
+
+    if raw:
+        try:
+            return canonicalize_url(raw)
+        except ValueError:
+            return ""
+    return ""
+
+
 def extract_canonical_source_id(platform: str, raw_url: str) -> tuple[str, str]:
     """Return (canonical_source_id, canonical_url) preserving meaningful query identifiers."""
     canon_url = canonicalize_url(raw_url)

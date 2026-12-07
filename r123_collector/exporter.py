@@ -15,13 +15,15 @@ import httpx
 from r123_collector.account_index import AccountIndexService
 from r123_collector.config import AppConfig
 from r123_collector.db import CollectorDB, utc_iso
-from r123_collector.normalizer import build_wa_url
+from r123_collector.normalizer import build_profile_url, build_wa_url, canonicalize_url
 
 
 READY_COLUMNS = [
     "prospect_id",
     "entity_type",
     "display_name",
+    "profile_url",
+    "sample_post_url",
     "business_phone",
     "whatsapp_url",
     "contact_type",
@@ -221,11 +223,52 @@ class HandoffExporter:
                         (eid,),
                     ).fetchall()
                 ]
+                prof_row = conn.execute(
+                    """
+                    SELECT alias_type, alias_value FROM entity_alias
+                    WHERE entity_id = ? AND alias_type IN ('profile_url', 'facebook_author_id', 'agency_web_author_id')
+                    ORDER BY CASE alias_type WHEN 'profile_url' THEN 0 ELSE 1 END
+                    LIMIT 1
+                    """,
+                    (eid,),
+                ).fetchone()
+                post_row = conn.execute(
+                    """
+                    SELECT sp.platform, sp.canonical_url, sp.author_platform_id
+                    FROM entity_contact_claim ecc
+                    JOIN post_observation po ON po.observation_id = ecc.evidence_observation_id
+                    JOIN source_post sp ON sp.source_post_id = po.source_post_id
+                    WHERE ecc.entity_id = ?
+                    ORDER BY po.observed_at DESC
+                    LIMIT 1
+                    """,
+                    (eid,),
+                ).fetchone()
+                profile_url = ""
+                if prof_row:
+                    if prof_row["alias_type"] == "profile_url":
+                        profile_url = str(prof_row["alias_value"] or "")
+                    elif prof_row["alias_type"] == "facebook_author_id":
+                        profile_url = build_profile_url("facebook", str(prof_row["alias_value"] or ""))
+                if not profile_url and post_row:
+                    profile_url = build_profile_url(
+                        str(post_row["platform"] or "facebook"),
+                        str(post_row["author_platform_id"] or ""),
+                        str(post_row["canonical_url"] or ""),
+                    )
+                sample_post_url = ""
+                if post_row and post_row["canonical_url"]:
+                    try:
+                        sample_post_url = canonicalize_url(str(post_row["canonical_url"]))
+                    except ValueError:
+                        sample_post_url = str(post_row["canonical_url"])
 
                 record = {
                     "prospect_id": eid,
                     "entity_type": ent["entity_type"],
                     "display_name": ent["display_name"],
+                    "profile_url": profile_url,
+                    "sample_post_url": sample_post_url,
                     "business_phone": primary["canonical_value"],
                     "whatsapp_url": build_wa_url(primary["contact_type"], primary["canonical_value"]),
                     "contact_type": primary["contact_type"],

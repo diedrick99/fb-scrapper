@@ -16,7 +16,7 @@ from r123_collector.config import AppConfig, load_config
 from r123_collector.db import CollectorDB, utc_iso
 from r123_collector.evidence import EvidenceStore
 from r123_collector.exporter import HandoffExporter
-from r123_collector.normalizer import extract_canonical_source_id, normalize_contact_phone
+from r123_collector.normalizer import build_profile_url, extract_canonical_source_id, normalize_contact_phone
 from r123_collector.resolver import EntityResolver
 from r123_collector.worker import (
     EXIT_CHECKPOINT,
@@ -281,6 +281,10 @@ def main(argv: list[str] | None = None) -> int:
                        GROUP_CONCAT(DISTINCT NULLIF(e.display_name, '')) AS entity_names,
                        GROUP_CONCAT(DISTINCT e.role_class) AS roles,
                        GROUP_CONCAT(DISTINCT e.identity_quality) AS qualities,
+                       (SELECT ea.alias_value FROM entity_contact_claim ecc2 JOIN entity_alias ea ON ea.entity_id = ecc2.entity_id WHERE ecc2.contact_id = cp.contact_id AND ea.alias_type = 'profile_url' LIMIT 1) AS profile_url_stored,
+                       (SELECT ea.alias_value FROM entity_contact_claim ecc3 JOIN entity_alias ea ON ea.entity_id = ecc3.entity_id WHERE ecc3.contact_id = cp.contact_id AND ea.alias_type = 'facebook_author_id' LIMIT 1) AS fb_author_id,
+                       (SELECT COUNT(DISTINCT lo.offer_id) FROM entity_contact_claim ecc4 JOIN listing_offer lo ON lo.entity_id = ecc4.entity_id WHERE ecc4.contact_id = cp.contact_id) AS unique_offers,
+                       (SELECT COUNT(DISTINCT po.source_post_id) FROM entity_contact_claim ecc5 JOIN post_observation po ON po.observation_id = ecc5.evidence_observation_id WHERE ecc5.contact_id = cp.contact_id) AS observed_posts,
                        (SELECT am.match_status FROM account_match am WHERE am.contact_id = cp.contact_id ORDER BY am.checked_at DESC, am.rowid DESC LIMIT 1) AS r123_match_status
                 FROM contact_point cp
                 LEFT JOIN entity_contact_claim ecc ON ecc.contact_id = cp.contact_id AND ecc.status != 'revoked'
@@ -320,12 +324,16 @@ def main(argv: list[str] | None = None) -> int:
             summary["total_unique_phones"] += 1
             summary[cat] += 1
             if args.bucket == "all" or args.bucket == cat:
+                prof = r["profile_url_stored"] or build_profile_url("facebook", r["fb_author_id"] or "")
                 items.append(
                     {
                         "phone_canonical": r["canonical_value"],
                         "bucket": cat,
                         "r123_match_status": ms,
                         "entity_names": r["entity_names"] or "",
+                        "profile_url": prof,
+                        "unique_offers": r["unique_offers"] or 0,
+                        "observed_posts": r["observed_posts"] or 0,
                         "roles": roles,
                     }
                 )

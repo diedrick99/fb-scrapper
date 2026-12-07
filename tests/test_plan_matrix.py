@@ -25,6 +25,7 @@ from r123_collector.evidence import EvidenceStore
 from r123_collector.exporter import HandoffExporter, sanitize_csv_cell
 from r123_collector.extractors import classify_business_role, extract_property_signals, parse_observed_date
 from r123_collector.normalizer import (
+    build_profile_url,
     canonicalize_url,
     extract_contacts_from_text_and_links,
     fingerprint_sha256,
@@ -56,6 +57,10 @@ def test_phone_normalization_landlines_and_boundary_safety() -> None:
     kept = canonicalize_url("https://www.facebook.com/profile.php?id=10001234567&__cft__[0]=abc&fbclid=xyz")
     assert "id=10001234567" in kept
     assert "fbclid" not in kept and "__cft__" not in kept
+
+    assert build_profile_url("facebook", "user:10001234567") == "https://www.facebook.com/profile.php?id=10001234567"
+    assert build_profile_url("facebook", "id:61589273981281") == "https://www.facebook.com/profile.php?id=61589273981281"
+    assert build_profile_url("facebook", "path:/marketplace/profile/100072947083243") == "https://www.facebook.com/marketplace/profile/100072947083243"
 
 
 def test_role_classification_and_unknown_dates() -> None:
@@ -395,6 +400,8 @@ def test_account_index_stale_gate_csv_injection_and_handoff_idempotency(tmp_path
     assert batch1["manifest"]["counts"]["excluded"]["suppressed"] == 1
     csv_text = Path(batch1["manifest"]["files"]["ready_csv"]["path"]).read_text(encoding="utf-8-sig")
     assert "'=CMD('calc') Agent" in csv_text
+    assert '"profile_url"' in csv_text and '"unique_offers"' in csv_text
+    assert "https://agency.example/a1" in csv_text
     assert sanitize_csv_cell("+123") == "'+123"
 
     # Re-running export in same campaign + period must NOT hand off the same entity twice.

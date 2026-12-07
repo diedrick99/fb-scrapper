@@ -14,6 +14,7 @@ from r123_collector.extractors import (
     parse_observed_date,
 )
 from r123_collector.normalizer import (
+    build_profile_url,
     extract_contacts_from_text_and_links,
     extract_platform_post_id,
     mask_phone,
@@ -44,6 +45,7 @@ class EntityResolver:
         platform: str,
         author_platform_id: str,
         author_name: str,
+        profile_url: str = "",
         role_verdict: dict[str, Any],
         service_areas: list[str],
         discovery_city: str,
@@ -170,6 +172,22 @@ class EntityResolver:
                         f"als_{uuid.uuid4().hex[:12]}",
                         entity_id,
                         author_name,
+                        observation_id,
+                        now,
+                    ),
+                )
+            resolved_profile = build_profile_url(platform, author_platform_id, profile_url)
+            if resolved_profile:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO entity_alias (
+                        alias_id, entity_id, alias_type, alias_value, evidence_observation_id, created_at
+                    ) VALUES (?, ?, 'profile_url', ?, ?, ?)
+                    """,
+                    (
+                        f"als_{uuid.uuid4().hex[:12]}",
+                        entity_id,
+                        resolved_profile,
                         observation_id,
                         now,
                     ),
@@ -660,6 +678,7 @@ class EntityResolver:
         discovery_city: str,
         blob_id: str | None,
         adapter_version: str,
+        profile_url: str = "",
     ) -> dict[str, Any]:
         """Full deterministic resolution pipeline for one observed post."""
         observed_at = utc_iso()
@@ -696,6 +715,7 @@ class EntityResolver:
             platform=platform,
             author_platform_id=author_platform_id,
             author_name=author_name,
+            profile_url=profile_url,
             role_verdict=verdict,
             service_areas=signals["service_areas"],
             discovery_city=discovery_city,
