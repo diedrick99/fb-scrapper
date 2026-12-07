@@ -902,6 +902,20 @@ class CollectorDB:
                     """,
                     (now_iso, row["job_id"], row["worker_id"], row["lease_generation"]),
                 )
+
+            # Release expired reservations or reservations whose job is no longer actively leased.
+            conn.execute(
+                """
+                UPDATE browser_reservation
+                SET released_at = ?
+                WHERE released_at IS NULL
+                  AND (
+                      expires_at <= ?
+                      OR job_id NOT IN (SELECT job_id FROM crawl_job WHERE status = 'leased')
+                  )
+                """,
+                (now_iso, now_iso),
+            )
         return len(expired)
 
     def reserve_tab(

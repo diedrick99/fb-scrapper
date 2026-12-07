@@ -247,30 +247,31 @@ class SingleAgentOrchestrator:
                                 },
                             }
                         )
-                        # Also enqueue high-yield in-group 'wa' search for direct WhatsApp listings.
-                        search_url = f"{canon_url.rstrip('/')}/search/?q=wa"
-                        s_canon_id, s_canon_url = extract_canonical_source_id("facebook", search_url)
-                        outbox_events.append(
-                            {
-                                "event_key": f"disc:{s_canon_id}:{window_key}",
-                                "event_type": "DISCOVER_SOURCE",
-                                "payload": {
-                                    "platform": "facebook",
-                                    "canonical_source_id": s_canon_id,
-                                    "canonical_url": s_canon_url,
-                                    "source_type": "facebook_group_search",
-                                    "job_type": "fb_group_search",
-                                    "title": f"{grp.get('title', '')} [cari: wa]",
-                                    "region": source.get("region", ""),
-                                    "discovery_depth": next_depth,
-                                    "parent_source_id": source["source_id"],
-                                    "discovery_reason": f"ingroup_wa_search:{canon_id}",
-                                    "window_key": window_key,
-                                    "adapter_version": FB_ADAPTER_VERSION,
-                                    "priority": 28 if is_agent_grp else 24,
-                                },
-                            }
-                        )
+                        # Enqueue high-yield read-only in-group searches ('wa' and 'agen') for direct agent listings.
+                        for q_term, prio_boost in (("wa", 2), ("agen", 1)):
+                            search_url = f"{canon_url.rstrip('/')}/search/?q={q_term}"
+                            s_canon_id, s_canon_url = extract_canonical_source_id("facebook", search_url)
+                            outbox_events.append(
+                                {
+                                    "event_key": f"disc:{s_canon_id}:{window_key}",
+                                    "event_type": "DISCOVER_SOURCE",
+                                    "payload": {
+                                        "platform": "facebook",
+                                        "canonical_source_id": s_canon_id,
+                                        "canonical_url": s_canon_url,
+                                        "source_type": "facebook_group_search",
+                                        "job_type": "fb_group_search",
+                                        "title": f"{grp.get('title', '')} [cari: {q_term}]",
+                                        "region": source.get("region", ""),
+                                        "discovery_depth": next_depth,
+                                        "parent_source_id": source["source_id"],
+                                        "discovery_reason": f"ingroup_{q_term}_search:{canon_id}",
+                                        "window_key": window_key,
+                                        "adapter_version": FB_ADAPTER_VERSION,
+                                        "priority": (26 if is_agent_grp else 22) + prio_boost,
+                                    },
+                                }
+                            )
                         new_sources_queued += 1
                         discovered_in_step += 1
 
@@ -580,9 +581,13 @@ def seed_facebook_city_queries(db: CollectorDB, cities: list[str], max_attempts:
         if not clean_city:
             continue
         queries = [
-            (f"agen properti {clean_city} wa", "posts", 22),
-            (f"jual beli properti {clean_city}", "groups", 20),
-            (f"property consultant {clean_city} whatsapp", "posts", 18),
+            (f"agen properti {clean_city} wa", "posts", 24),
+            (f"broker properti {clean_city} wa", "posts", 23),
+            (f"jual rumah {clean_city} wa", "posts", 22),
+            (f"jual beli properti {clean_city}", "groups", 21),
+            (f"agen properti {clean_city}", "groups", 21),
+            (f"property consultant {clean_city} whatsapp", "posts", 20),
+            (f"marketing properti {clean_city} wa", "posts", 19),
         ]
         for q, kind, prio in queries:
             total_queries += 1
