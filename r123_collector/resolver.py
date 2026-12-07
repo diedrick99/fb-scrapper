@@ -7,7 +7,12 @@ from typing import Any
 
 from r123_collector.account_index import AccountIndexService
 from r123_collector.db import CollectorDB, utc_iso
-from r123_collector.extractors import classify_business_role, extract_property_signals, parse_observed_date
+from r123_collector.extractors import (
+    classify_business_role,
+    extract_property_signals,
+    is_likely_group_header,
+    parse_observed_date,
+)
 from r123_collector.normalizer import (
     extract_contacts_from_text_and_links,
     extract_platform_post_id,
@@ -103,14 +108,16 @@ class EntityResolver:
                     json.loads(cur_ent["role_reasons_json"] or "[]"),
                     role_verdict["reasons"],
                 )
-                # Upgrade identity quality only upward from ambiguous/provisional to verified.
+                # Upgrade identity quality upward from ambiguous/provisional to verified; never promote rejected -> ambiguous.
                 quality_rank = {"rejected": 0, "ambiguous": 1, "provisional": 2, "verified": 3}
-                new_quality = (
-                    role_verdict["identity_quality"]
-                    if quality_rank.get(role_verdict["identity_quality"], 0)
-                    > quality_rank.get(cur_ent["identity_quality"], 0)
-                    else cur_ent["identity_quality"]
-                )
+                cur_q = cur_ent["identity_quality"]
+                inc_q = role_verdict["identity_quality"]
+                if cur_q == "rejected" and inc_q != "verified":
+                    new_quality = "rejected"
+                elif quality_rank.get(inc_q, 0) > quality_rank.get(cur_q, 0):
+                    new_quality = inc_q
+                else:
+                    new_quality = cur_q
                 new_role = (
                     role_verdict["role_class"]
                     if cur_ent["role_class"] == "unknown" and role_verdict["role_class"] != "unknown"
@@ -405,6 +412,81 @@ class EntityResolver:
             if not ent:
                 return {}
 
+            # Separate counts: observed_posts vs unique_offers vs estimated_clusters (PLAN Section 6.1 & 7.4).
+            observed_posts = conn.execute(
+                """
+                SELECT COUNT(DISTINCT po.source_post_id)
+                FROM entity_contact_claim ecc
+                JOIN post_observation po ON po.observation_id = ecc.evidence_observation_id
+                WHERE ecc.entity_id = ?
+                """,
+                (entity_id,),
+            ).fetchone()[0]
+            unique_offers = conn.execute(
+                "SELECT COUNT(*) FROM listing_offer WHERE entity_id = ?",
+                (entity_id,),
+            ).fetchone()[0]
+            distinct_offer_titles = conn.execute(
+                "SELECT COUNT(DISTINCT lower(trim(title_excerpt))) FROM listing_offer WHERE entity_id = ? AND trim(title_excerpt) != ''",
+                (entity_id,),
+            ).fetchone()[0]
+            estimated_clusters = conn.execute(
+                "SELECT COUNT(DISTINCT COALESCE(cluster_id, offer_id)) FROM listing_offer WHERE entity_id = ?",
+                (entity_id,),
+            ).fetchone()[0]
+            max_price_row = conn.execute(
+                "SELECT MAX(price_idr) FROM listing_offer WHERE entity_id = ?",
+                (entity_id,),
+            ).fetchone()
+            max_price_idr = max_price_row[0] if max_price_row else None
+
+            any_shared = any(c["is_shared_contact"] for c in linked_contacts)
+            cur_role = str(ent["role_class"])
+            cur_quality = str(ent["identity_quality"])
+            cur_reasons = json.loads(ent["role_reasons_json"] or "[]")
+            disqualifying_reasons = {
+                "direct_owner_statement",
+                "post_seeking_agent_not_authored_by_agent",
+                "property_seeker_not_agent",
+                "service_vendor_or_non_property",
+                "outside_indonesia",
+            }
+            display_name = (ent["display_name"] or "").strip()
+
+            # Multi-offer behavioral proof: >= 3 distinct property offers with >= 2 distinct listing titles,
+            # non-shared personal contact, real author name, and zero direct-owner/vendor/seeker flags.
+            if (
+                cur_quality == "ambiguous"
+                and cur_role == "unknown"
+                and unique_offers >= 3
+                and distinct_offer_titles >= 2
+                and not any_shared
+                and display_name
+                and not is_likely_group_header(display_name)
+                and not any(r in disqualifying_reasons for r in cur_reasons)
+            ):
+                cur_role = "agent"
+                cur_quality = "verified"
+                cur_reasons = _merge_list(cur_reasons, [f"multi_offer_behavioral_proof:{unique_offers}_offers"])
+                conn.execute(
+                    """
+                    UPDATE entity
+                    SET entity_type = 'individual', role_class = 'agent', identity_quality = 'verified',
+                        role_reasons_json = ?, updated_at = ?
+                    WHERE entity_id = ?
+                    """,
+                    (json.dumps(cur_reasons, ensure_ascii=False), now, entity_id),
+                )
+                conn.execute(
+                    """
+                    UPDATE review_task
+                    SET status = 'decided', decision = 'approve', reviewer = 'system:multi_offer_proof',
+                        decision_note = ?, decided_at = ?
+                    WHERE entity_id = ? AND reason_code = 'identity_verification_needed' AND status = 'pending'
+                    """,
+                    (f"Auto-verified via {unique_offers} distinct property offers.", now, entity_id),
+                )
+
             match_verdicts: list[dict[str, Any]] = []
             for c in linked_contacts:
                 if c["contact_type"] not in {"mobile_id", "landline_id"}:
@@ -414,7 +496,7 @@ class EntityResolver:
                         contact_canonical=c["canonical_value"],
                         contact_sha256=c["sha256_fingerprint"],
                         is_shared_contact=c["is_shared_contact"],
-                        identity_quality=ent["identity_quality"],
+                        identity_quality=cur_quality,
                     )
                 else:
                     verdict = {
@@ -443,30 +525,6 @@ class EntityResolver:
                 )
                 match_verdicts.append(verdict)
 
-            # Separate counts: observed_posts vs unique_offers vs estimated_clusters (PLAN Section 6.1 & 7.4).
-            observed_posts = conn.execute(
-                """
-                SELECT COUNT(DISTINCT po.source_post_id)
-                FROM entity_contact_claim ecc
-                JOIN post_observation po ON po.observation_id = ecc.evidence_observation_id
-                WHERE ecc.entity_id = ?
-                """,
-                (entity_id,),
-            ).fetchone()[0]
-            unique_offers = conn.execute(
-                "SELECT COUNT(*) FROM listing_offer WHERE entity_id = ?",
-                (entity_id,),
-            ).fetchone()[0]
-            estimated_clusters = conn.execute(
-                "SELECT COUNT(DISTINCT COALESCE(cluster_id, offer_id)) FROM listing_offer WHERE entity_id = ?",
-                (entity_id,),
-            ).fetchone()[0]
-            max_price_row = conn.execute(
-                "SELECT MAX(price_idr) FROM listing_offer WHERE entity_id = ?",
-                (entity_id,),
-            ).fetchone()
-            max_price_idr = max_price_row[0] if max_price_row else None
-
             # Active days computed ONLY from observations with usable published dates (PLAN Section 6.4).
             active_days_row = conn.execute(
                 """
@@ -486,12 +544,11 @@ class EntityResolver:
                 > 0
             )
             areas = json.loads(ent["service_areas_json"] or "[]")
-            any_shared = any(c["is_shared_contact"] for c in linked_contacts)
 
             reasons: list[str] = []
-            if ent["identity_quality"] != "verified" or any_shared:
+            if cur_quality != "verified" or any_shared:
                 tier = "HOLD_REVIEW"
-                reasons.append(f"identity_quality={ent['identity_quality']}")
+                reasons.append(f"identity_quality={cur_quality}")
                 if any_shared:
                     reasons.append("shared_business_contact_requires_review")
                 need = "Hold until identity and contact ownership are confirmed."
@@ -563,7 +620,7 @@ class EntityResolver:
                 ),
             )
 
-            if ent["identity_quality"] in {"ambiguous", "provisional"} and ent["role_class"] != "vendor":
+            if cur_quality in {"ambiguous", "provisional"} and cur_role != "vendor":
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO review_task (
@@ -573,7 +630,7 @@ class EntityResolver:
                     (
                         f"rev_{uuid.uuid4().hex[:12]}",
                         entity_id,
-                        f"Role={ent['role_class']}, quality={ent['identity_quality']}; verify agent role.",
+                        f"Role={cur_role}, quality={cur_quality}; verify agent role.",
                         now,
                     ),
                 )
@@ -728,3 +785,149 @@ class EntityResolver:
             detail={"review_id": review_id, "note": note, "merge_target": merge_target_entity_id},
         )
         return {"review_id": review_id, "entity_id": entity_id, "decision": decision}
+
+    def reclassify_all_entities(self) -> dict[str, int]:
+        """Re-evaluate all stored entities across all their post observations using current classifier rules."""
+        now = utc_iso()
+        stats = {
+            "entities_evaluated": 0,
+            "promoted_verified": 0,
+            "rejected": 0,
+            "kept_ambiguous": 0,
+            "skipped_human_reviewed": 0,
+        }
+
+        with self.db.connect() as conn:
+            entities = conn.execute(
+                "SELECT * FROM entity WHERE merged_into_entity_id IS NULL"
+            ).fetchall()
+
+        quality_rank = {"rejected": 0, "ambiguous": 1, "provisional": 2, "verified": 3}
+
+        for ent in entities:
+            eid = str(ent["entity_id"])
+            with self.db.connect() as conn:
+                human_decided = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM review_task
+                    WHERE entity_id = ? AND status = 'decided'
+                      AND reviewer NOT LIKE 'system:%'
+                    """,
+                    (eid,),
+                ).fetchone()[0]
+                if human_decided:
+                    stats["skipped_human_reviewed"] += 1
+                    continue
+
+                obs_rows = conn.execute(
+                    """
+                    SELECT DISTINCT po.observation_id, sp.author_name_observed, po.excerpt
+                    FROM entity_contact_claim ecc
+                    JOIN post_observation po ON po.observation_id = ecc.evidence_observation_id
+                    JOIN source_post sp ON sp.source_post_id = po.source_post_id
+                    WHERE ecc.entity_id = ? AND ecc.status != 'revoked'
+                    """,
+                    (eid,),
+                ).fetchall()
+                contact_rows = conn.execute(
+                    """
+                    SELECT DISTINCT cp.contact_id, cp.contact_type, cp.canonical_value,
+                                    cp.sha256_fingerprint, cp.is_shared_contact
+                    FROM entity_contact_claim ecc
+                    JOIN contact_point cp ON cp.contact_id = ecc.contact_id
+                    WHERE ecc.entity_id = ? AND ecc.status != 'revoked'
+                    """,
+                    (eid,),
+                ).fetchall()
+
+            if not obs_rows:
+                continue
+
+            stats["entities_evaluated"] += 1
+            best_role = "unknown"
+            best_quality = "rejected"
+            all_reasons: list[str] = []
+            saw_hard_disqualifier = False
+            saw_verified_agent = False
+
+            for obs in obs_rows:
+                author = (obs["author_name_observed"] or ent["display_name"] or "").strip()
+                text = obs["excerpt"] or ""
+                verdict = classify_business_role(author, text)
+                all_reasons = _merge_list(all_reasons, verdict["reasons"])
+                if verdict["identity_quality"] == "verified" and verdict["role_class"] == "agent":
+                    saw_verified_agent = True
+                if verdict["role_class"] in {"vendor", "direct_owner"} or "property_seeker_not_agent" in verdict["reasons"]:
+                    saw_hard_disqualifier = True
+                    if not saw_verified_agent:
+                        best_role = verdict["role_class"]
+                        best_quality = verdict["identity_quality"]
+                if not saw_hard_disqualifier or saw_verified_agent:
+                    if quality_rank.get(verdict["identity_quality"], 0) > quality_rank.get(best_quality, 0):
+                        best_quality = verdict["identity_quality"]
+                        best_role = verdict["role_class"]
+                    elif best_role == "unknown" and verdict["role_class"] != "unknown":
+                        best_role = verdict["role_class"]
+
+            if saw_verified_agent:
+                best_role = "agent"
+                best_quality = "verified"
+
+            entity_type = (
+                "agency_office"
+                if best_role == "agency_office"
+                else "individual"
+                if best_role in {"agent", "developer_inhouse", "direct_owner"}
+                else "unresolved"
+            )
+
+            with self.db.connect(immediate=True) as conn:
+                conn.execute(
+                    """
+                    UPDATE entity
+                    SET entity_type = ?, role_class = ?, identity_quality = ?, role_reasons_json = ?, updated_at = ?
+                    WHERE entity_id = ?
+                    """,
+                    (entity_type, best_role, best_quality, json.dumps(all_reasons, ensure_ascii=False), now, eid),
+                )
+                if best_quality in {"verified", "rejected"}:
+                    dec = "approve" if best_quality == "verified" else "reject"
+                    conn.execute(
+                        """
+                        UPDATE review_task
+                        SET status = 'decided', decision = ?, reviewer = 'system:reclassify',
+                            decision_note = ?, decided_at = ?
+                        WHERE entity_id = ? AND reason_code = 'identity_verification_needed' AND status = 'pending'
+                        """,
+                        (dec, f"Reclassified to {best_role}/{best_quality}", now, eid),
+                    )
+
+            linked_contacts = [
+                {
+                    "contact_id": str(c["contact_id"]),
+                    "contact_type": str(c["contact_type"]),
+                    "canonical_value": str(c["canonical_value"]),
+                    "sha256_fingerprint": str(c["sha256_fingerprint"]),
+                    "is_shared_contact": bool(c["is_shared_contact"]),
+                }
+                for c in contact_rows
+            ]
+            self._run_account_match_and_assess(eid, linked_contacts)
+
+            with self.db.connect() as conn:
+                final_q = conn.execute("SELECT identity_quality FROM entity WHERE entity_id = ?", (eid,)).fetchone()["identity_quality"]
+            if final_q == "verified":
+                stats["promoted_verified"] += 1
+            elif final_q == "rejected":
+                stats["rejected"] += 1
+            else:
+                stats["kept_ambiguous"] += 1
+
+        self.db.log_audit(
+            actor="system:reclassify",
+            action="reclassify_all_entities",
+            target_type="database",
+            target_id="all_entities",
+            detail=stats,
+        )
+        return stats

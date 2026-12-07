@@ -75,6 +75,53 @@ def test_role_classification_and_unknown_dates() -> None:
     vendor_v = classify_business_role("Promo", "Jasa iklan Facebook & Instagram untuk bisnis anda.")
     assert vendor_v["role_class"] == "vendor" and vendor_v["identity_quality"] == "rejected"
 
+    # Real-world calibration cases observed on Indonesian Facebook property groups.
+    curtain_v = classify_business_role("PgordenJakarta", "Gorden mewah dari @pgordenjakarta siap mengubah tampilan hunian anda.")
+    assert curtain_v["role_class"] == "vendor" and curtain_v["identity_quality"] == "rejected"
+
+    transit_v = classify_business_role("", "Transit/perjam..harian..mingguan..bulanan Booking APARTEMEN GREEN LAKE VIEW.")
+    assert transit_v["role_class"] == "vendor" and transit_v["identity_quality"] == "rejected"
+
+    owner_fast = classify_business_role("Yachinda Elma", "DIJUAL CEPAT RUMAH PRIBADI di Tangerang SHM LT 100.")
+    assert owner_fast["role_class"] == "direct_owner" and owner_fast["identity_quality"] == "rejected"
+
+    owner_milik = classify_business_role("Evan", "Rumah dijual di tangerang kutabumi LT120m2 SHM milik pribadi harga 450jt.")
+    assert owner_milik["role_class"] == "direct_owner" and owner_milik["identity_quality"] == "rejected"
+
+    owner_no_broker = classify_business_role("Vanesa", "DiJual Rumah Minimalis Khusus Peminat langsung, Maaf tidak melayani makelar atau perantara.")
+    assert owner_no_broker["role_class"] == "direct_owner" and owner_no_broker["identity_quality"] == "rejected"
+
+    seeker_v = classify_business_role("Sewa Kamar Kost Apartment Rumah - Serpong, BSD, Alam Sutera, Gading Serpong", "Halo semuanya, saya lagi cari sewaan rumah 2 bedroom di area Serpong.")
+    assert seeker_v["identity_quality"] == "rejected"
+
+    bantu_owner = classify_business_role("Khair Abdul", "Bantu owner Jual rumah mewah lokasi di cluster the green BSD LT 205 LB 380 Harga 5,5 miliar.")
+    assert bantu_owner["role_class"] == "agent" and bantu_owner["identity_quality"] == "verified"
+
+    netpro_agent = classify_business_role("Yudi NetPro", "Dijual Rumah secondary siap huni di Pamulang Tangerang Selatan SHM.")
+    assert netpro_agent["role_class"] == "agent" and netpro_agent["identity_quality"] == "verified"
+
+    jualan_rumah = classify_business_role("Berkah Jualan Rumah", "DIJUAL RUMAH FULL FURNISHED PORIS INDAH TANGERANG LT 140 LB 225.")
+    assert jualan_rumah["role_class"] == "agent" and jualan_rumah["identity_quality"] == "verified"
+
+    # Regression guards: owners seeking agents and scraped Facebook group names must NEVER become verified agents.
+    seeking_self = classify_business_role(
+        "LAND & VILLA FOR SALE/RENT IN BALI",
+        "Saya sedang mencari agen properti atau freelance agent yang memiliki jaringan luas untuk membantu memasarkan villa.",
+    )
+    assert seeking_self["identity_quality"] != "verified"
+
+    seeking_please = classify_business_role(
+        "Jual Beli Rumah Tanah Bintaro - BSD ( Tangerang Selatan - Jakarta Selatan )",
+        "AGEN PROPERTY RESMI PLEASE BANTU JUAL. TERJUAL DALAM 30 HARI, KOMISI 3.5%.",
+    )
+    assert seeking_please["identity_quality"] != "verified"
+
+    group_hdr_listing = classify_business_role(
+        "JUAL BELI TANAH RUMAH PROPERTI BANDUNG",
+        "HOT LISTING! Dijual Rumah Mewah Setraduta Purnama LT 714 LB 500.",
+    )
+    assert group_hdr_listing["identity_quality"] != "verified"
+
     pub_at, raw, prec = parse_observed_date("tanggal tidak jelas")
     assert pub_at is None and raw == "tanggal tidak jelas" and prec == "unknown"
 
@@ -360,7 +407,8 @@ def test_facebook_story_message_adapter_and_agency_web_parser() -> None:
     html = """
     <html><body><main role="main">
       <div role="article">
-        <h2><a href="https://www.facebook.com/profile.php?id=9001">Nadia Property</a></h2>
+        <h2><a href="https://www.facebook.com/groups/555/">JUAL BELI RUMAH TANGERANG</a></h2>
+        <h3><a href="https://www.facebook.com/profile.php?id=9001">Nadia Property</a></h3>
         <div data-ad-rendering-role="story_message">
           Saya agen properti Brighton BSD. Dijual Rumah Cluster BSD City Rp 2,1 M WA 0812-7777-8888
         </div>
@@ -398,3 +446,70 @@ def test_facebook_story_message_adapter_and_agency_web_parser() -> None:
     parsed = parse_agency_directory_html(agency_html, "https://raywhite.example/bsd")
     assert len(parsed["messages"]) == 1
     assert parsed["messages"][0]["author"] == "Hendra Wijaya"
+
+
+def test_multi_offer_behavioral_promotion_and_owner_guard(tmp_path: Path) -> None:
+    db = CollectorDB(tmp_path / "promo.db")
+    idx_file = tmp_path / "known.txt"
+    meta_file = tmp_path / "meta.json"
+    idx_file.write_text(fingerprint_sha256("6281100009999") + "\n", encoding="utf-8")
+    meta_file.write_text(json.dumps({"distinct_hashes": 1, "checked_at": utc_iso(), "source": "test"}), encoding="utf-8")
+    idx_svc = AccountIndexService(db, AccountIndexConfig(min_expected_rows=1))
+    idx_svc.load_from_files(idx_file, meta_file)
+    resolver = EntityResolver(db, account_index=idx_svc)
+
+    # 3 distinct listings from a broker who didn't write "agen" -> auto-verified on 3rd distinct offer.
+    listings = [
+        ("https://www.facebook.com/groups/1/posts/101", "Dijual Rumah Cluster Bintaro Rp 2,1 M LT 120 LB 150 SHM WA 081233339999"),
+        ("https://www.facebook.com/groups/1/posts/102", "Dijual Tanah Kavling BSD City Rp 1,5 M LT 200 SHM WA 081233339999"),
+        ("https://www.facebook.com/groups/1/posts/103", "Disewakan Ruko Gading Serpong Rp 120 juta LT 75 LB 180 WA 081233339999"),
+    ]
+    for url, text in listings:
+        resolver.ingest_extracted_post(
+            platform="facebook",
+            source_id=None,
+            job_id=None,
+            post_url=url,
+            author_platform_id="id:prino",
+            author_name="Prino",
+            text=text,
+            links=[],
+            published_at_raw="2 jam lalu",
+            discovery_city="Tangerang",
+            blob_id=None,
+            adapter_version="fb_dom_v2",
+        )
+
+    # Direct owner seeking mediator posted 3 times -> MUST NOT be promoted to verified agent.
+    for i in range(3):
+        resolver.ingest_extracted_post(
+            platform="facebook",
+            source_id=None,
+            job_id=None,
+            post_url=f"https://www.facebook.com/groups/1/posts/20{i}",
+            author_platform_id="id:owner1",
+            author_name="Ratna Owner",
+            text=f"DICARI MEDIATOR UNTUK BANTU JUAL KOST SAYA MILIK PRIBADI di Cawang Harga Rp {2 + i} M WA 081344448888",
+            links=[],
+            published_at_raw="1 jam lalu",
+            discovery_city="Jakarta",
+            blob_id=None,
+            adapter_version="fb_dom_v2",
+        )
+
+    with db.connect() as conn:
+        prino = conn.execute("SELECT role_class, identity_quality, role_reasons_json FROM entity WHERE display_name = 'Prino'").fetchone()
+        assert prino["role_class"] == "agent" and prino["identity_quality"] == "verified"
+        assert "multi_offer_behavioral_proof" in prino["role_reasons_json"]
+
+        prino_match = conn.execute(
+            "SELECT match_status FROM account_match am JOIN entity e ON e.entity_id = am.entity_id WHERE e.display_name = 'Prino' ORDER BY am.checked_at DESC, am.rowid DESC LIMIT 1"
+        ).fetchone()
+        assert prino_match["match_status"] == "no_match_in_lbhub"
+
+        owner = conn.execute("SELECT role_class, identity_quality FROM entity WHERE display_name = 'Ratna Owner'").fetchone()
+        assert owner["identity_quality"] != "verified" and owner["role_class"] != "agent"
+
+    re_stats = resolver.reclassify_all_entities()
+    assert re_stats["entities_evaluated"] == 2
+    assert re_stats["promoted_verified"] == 1

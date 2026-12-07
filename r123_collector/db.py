@@ -1134,10 +1134,10 @@ class CollectorDB:
                     SELECT m.match_status, COUNT(*) AS cnt
                     FROM account_match m
                     JOIN (
-                        SELECT entity_id, MAX(checked_at) AS max_ts
+                        SELECT entity_id, MAX(rowid) AS max_rid
                         FROM account_match
                         GROUP BY entity_id
-                    ) latest ON latest.entity_id = m.entity_id AND latest.max_ts = m.checked_at
+                    ) latest ON latest.entity_id = m.entity_id AND latest.max_rid = m.rowid
                     GROUP BY m.match_status
                     """
                 ).fetchall()

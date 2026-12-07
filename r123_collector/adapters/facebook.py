@@ -72,13 +72,14 @@ async def read_facebook_snapshot(page: Page) -> dict[str, Any]:
                 if (!text || text.length < 15) return;
 
                 const links = linksOf(container);
+                const isGroupRoot = url => /^https:\\/\\/(?:www\\.)?facebook\\.com\\/groups\\/[^/]+\\/?(?:\\?|$)/.test(url || '');
                 const headingLinks = Array.from(container.querySelectorAll('h2 a, h3 a, h4 a, [role="heading"] a'))
-                    .filter(a => clean(a.innerText));
+                    .filter(a => clean(a.innerText) && !isGroupRoot(a.href));
                 const authorLinks = links.filter(a =>
                     a.text &&
                     /^https:\\/\\/(www\\.)?facebook\\.com\\//.test(a.url) &&
                     !/\\/(?:search|hashtag|stories|photo|watch|reel|pages|commerce)\\//.test(a.url) &&
-                    !/^https:\\/\\/www\\.facebook\\.com\\/groups\\/[^/]+\\/?(?:\\?|$)/.test(a.url) &&
+                    !isGroupRoot(a.url) &&
                     !/^(see more|lihat selengkapnya|follow|ikuti|join|gabung)$/i.test(a.text)
                 );
 

@@ -17,10 +17,13 @@ INDONESIAN_CITIES = [
 ]
 
 AGENCY_BRANDS = [
-    "Ray White", "Brighton", "PropNex", "LJ Hooker", "Xavier Marks", "Century 21",
-    "Harcourts", "RE/MAX", "REMAX", "Gading Pro", "GadingPro", "FIDO Property",
-    "Promex", "9Pro", "One Realty", "Galaxy Property", "Pillar Property", "HomeSmart",
-    "ERA",
+    "Ray White", "RayWhite", "Brighton", "PropNex", "LJ Hooker", "LJHooker", "LJH Realty",
+    "Xavier Marks", "Century 21", "Century21", "Harcourts", "RE/MAX", "REMAX",
+    "Gading Pro", "GadingPro", "FIDO Property", "Promex", "9Pro", "One Realty",
+    "Galaxy Property", "Pillar Property", "HomeSmart", "NetPro", "GoodLand",
+    "Betterland", "Winston", "First Realty", "Discovery Property", "De Realty",
+    "Asia One Property", "Maxi Property", "Interpro", "Infinity Property",
+    "Metro Property", "Bintang Property", "ERA",
 ]
 
 PROPERTY_TYPES = {
@@ -45,22 +48,34 @@ KT_RE = re.compile(r"\b(?:kt|kamar\s+tidur)\s*[:=]?\s*(\d{1,2})\b", re.IGNORECAS
 CERT_RE = re.compile(r"\b(SHM|SHGB|HGB|AJB|PPJB|Strata\s*Title)\b", re.IGNORECASE)
 
 ROLE_PHRASE = (
-    r"(?:agen\s+(?:properti|property|independen)|property\s+(?:agent|consultant|advisor)|"
+    r"(?:agen\s+(?:properti|property|independen|rumah|tanah)|property\s+(?:agent|consultant|advisor)|"
     r"konsultan\s+properti|broker\s+properti|agent\s+property|marketing\s+properti)"
 )
 SEEKING_AGENT_RE = re.compile(
-    r"\b(?:dicari|cari|butuh|membutuhkan|mencari|rekrut|lowongan)\s+(?:seorang\s+)?(?:agen|broker|marketing)\s*(?:properti|property)?\b",
+    r"\b(?:dicari|cari|butuh|membutuhkan|mencari|rekrut|lowongan)\s+(?:seorang\s+)?(?:agen|broker|mediator|marketing)\s*(?:properti|property)?\b|"
+    r"\b(?:please|tolong|mohon|yg\s+bisa|yang\s+bisa|yg\s+mau|yang\s+mau)\s+bantu(?:in)?\s+jual(?:kan)?\b|"
+    r"\bagen\s+propert[iy]\s+(?:resmi\s+)?(?:please|tolong|mohon|bantu\s+jual)\b|"
+    r"\bbantu\s+jual\s+(?:rumah|kost|kos-kosan|tanah|ruko|apartemen)\s+saya\b",
+    re.IGNORECASE,
+)
+SEEKING_PROPERTY_RE = re.compile(
+    r"\b(?:saya\s+(?:lagi\s+)?cari|lagi\s+cari\s+(?:sewa|sewaan|rumah|kontrakan|kost|kosan|apartemen|tanah)|"
+    r"sedang\s+(?:cari|mencari)\s+(?:sewa|sewaan|rumah|kontrakan|kost|kosan)|"
+    r"butuh\s+(?:sewa|sewaan|kontrakan|kostan)|cari\s+(?:sewaan|kontrakan)\s+(?:rumah|kost|apartemen))\b",
     re.IGNORECASE,
 )
 SELF_ROLE_RE = re.compile(
-    rf"\b(?:saya|kami|aku|sebagai|perkenalkan)\b[^.\n]{{0,80}}\b{ROLE_PHRASE}\b",
+    rf"\b(?:saya|kami|aku|sebagai|perkenalkan)\b(?![^.\n]{{0,50}}\b(?:cari|mencari|dicari|butuh|rekrut|tolong|please)\b)[^.\n]{{0,70}}\b{ROLE_PHRASE}\b",
     re.IGNORECASE,
 )
 SIGNATURE_ROLE_RE = re.compile(
-    rf"(?:^|\n)[^\n]{{0,60}}(?:\||:|–|-)\s*{ROLE_PHRASE}\b|(?:^|\n)\s*{ROLE_PHRASE}\b",
+    rf"(?:^|\n)[^\n]{{0,60}}(?:\||:|–|-)\s*{ROLE_PHRASE}\b|(?:^|\n)\s*{ROLE_PHRASE}\b(?![^\n]{{0,45}}\b(?:please|tolong|mohon|cari|butuh|bantu\s+jual)\b)",
     re.IGNORECASE,
 )
-AUTHOR_ROLE_RE = re.compile(rf"\b{ROLE_PHRASE}\b|\b(?:properti|property|realty|broker)\b", re.IGNORECASE)
+AUTHOR_ROLE_RE = re.compile(
+    rf"\b{ROLE_PHRASE}\b|\b(?:properti|property|realty|broker|realtor|netpro|jualan\s+rumah|listing\s+rumah)\b",
+    re.IGNORECASE,
+)
 
 DEVELOPER_RE = re.compile(
     r"\b(?:marketing\s+in[\s-]?house|in[\s-]?house\s+marketing|developer\s+resmi|marketing\s+gallery|"
@@ -72,19 +87,33 @@ OFFICE_ENTITY_RE = re.compile(
     re.IGNORECASE,
 )
 DIRECT_OWNER_RE = re.compile(
-    r"\b(?:pemilik\s+langsung|owner\s+langsung|milik\s+sendiri|tanpa\s+(?:agen|perantara|calo|makelar)|"
-    r"bukan\s+(?:agen|perantara)|jual\s+rumah\s+pribadi|atas\s+nama\s+sendiri)\b",
+    r"\b(?:pemilik\s+langsung|owner\s+langsung|milik\s+sendiri|milik\s+pribadi|"
+    r"tanpa\s+(?:agen|perantara|calo|makelar)|bukan\s+(?:agen|perantara|makelar)|"
+    r"(?:tidak|tdk|ga|gak|nggak)\s+melayani\s+(?:makelar|perantara|agen|calo)|"
+    r"khusus\s+peminat\s+langsung|peminat\s+langsung\s+saja|"
+    r"(?:di\s*)?jual\s+(?:cepat\s+)?(?:rumah|tanah|kost|kos-kosan|ruko|apartemen)\s+(?:pribadi|saya|sendiri)|"
+    r"rumah\s+pribadi\s+(?:saya|sendiri|dijual)|"
+    r"atas\s+nama\s+(?:sendiri|saya|sy)(?:\s+pribadi)?)\b",
     re.IGNORECASE,
 )
 VENDOR_RE = re.compile(
-    r"\b(?:jasa\s+(?:iklan|pembuatan\s+website|pengelolaan\s+iklan|seo|renovasi|pasang\s+kanopi)|"
-    r"freelancer\s+web|website\s+katalog|gadai\s+bpkb|dana\s+tunai|servis\s+ac|"
-    r"lowongan\s+kerja|loker|honda\s+brio|motor\s+beat|mebel\s+kayu|marketplace\s+properti\s+terbaik)\b",
+    r"\b(?:jasa\s+(?:iklan|pembuatan\s+website|pengelolaan\s+iklan|seo|renovasi|pasang\s+kanopi|"
+    r"pindahan|interior|desain|bangun|borongan|pasang|sedot\s+wc)|"
+    r"freelancer\s+web|website\s+katalog|gadai\s+bpkb|gadai\s+huni|dana\s+tunai|servis\s+ac|"
+    r"lowongan\s+kerja|loker|honda\s+brio|motor\s+beat|mebel\s+kayu|marketplace\s+properti\s+terbaik|"
+    r"gorden|kanopi|pagar\s+besi|kitchen\s+set|wallpaper\s+dinding|plafon\s+pvc|"
+    r"transit\s*/?\s*per\s*jam|sewa\s+(?:per\s*jam|harian\s*/?\s*mingguan|transit)|"
+    r"pinjaman\s+online|kredit\s+hp|pijat\s+panggilan)\b|"
+    r"\bper\s*jam\b[^\n]{0,40}\bharian\b",
     re.IGNORECASE,
 )
 AGENT_SERVICE_RE = re.compile(
-    r"\b(?:co[\s-]?broke|titip\s+(?:jual|sewa)|open\s+listing|menerima\s+titipan|"
-    r"membantu\s+(?:jual|beli|sewa|kpr)|konsultasi\s+(?:kpr|properti)|spesialis\s+area|fee\s+co[\s-]?broke)\b",
+    r"\b(?:co[\s-]?broke|cobroke|titip\s+(?:jual|sewa)|open\s+listing|menerima\s+titipan|"
+    r"membantu\s+(?:jual|beli|sewa|kpr)|siap\s+bantu\s+(?:kpr|proses\s+kpr)|"
+    r"bantu\s+(?:owner|pemilik)|"
+    r"(?<!bisa\s)(?<!please\s)(?<!tolong\s)(?<!mohon\s)(?<!untuk\s)(?<!mau\s)bantu\s+(?:jualkan|pasarkan)|"
+    r"(?<!bisa\s)(?<!please\s)(?<!tolong\s)(?<!mohon\s)(?<!untuk\s)(?<!mau\s)bantu\s+jual\s+(?:rumah|tanah|ruko|apartemen|gudang|villa|kost)(?!\s+saya\b)|"
+    r"hubungi\s+marketing|konsultasi\s+(?:kpr|properti)|spesialis\s+area|fee\s+co[\s-]?broke|buyer\s+cari)\b",
     re.IGNORECASE,
 )
 PROPERTY_INVENTORY_RE = re.compile(
@@ -208,6 +237,29 @@ def extract_property_signals(text: str) -> dict[str, Any]:
     }
 
 
+GROUP_HEADER_RE = re.compile(
+    r"\b(?:jual\s+beli\s+(?:tanah|rumah|properti|property|sewa|cari)|"
+    r"dan\s+sekitarnya|for\s+sale|jaringan\s+properti|komunitas\s+agen|"
+    r"bursa\s+properti|bursa\s+property|forum\s+jual\s+beli|grup\s+agen|"
+    r"group\s+jual\s+beli|pusat\s+informasi\s+properti|pasar\s+property|"
+    r"agen\s+properti\s+(?:surabaya|bandung|jakarta|bali|semarang|solo|jogja|malang|bekasi|bogor|depok|tangerang))\b",
+    re.IGNORECASE,
+)
+
+
+def is_likely_group_header(author: str) -> bool:
+    clean = (author or "").strip()
+    if not clean:
+        return False
+    if GROUP_HEADER_RE.search(clean):
+        return True
+    if len(clean) > 35 and (" - " in clean or "," in clean):
+        return True
+    if clean == clean.upper() and len(clean.split()) >= 3 and re.search(r"\b(?:RUMAH|TANAH|PROPERTI|PROPERTY|VILLA)\b", clean):
+        return True
+    return False
+
+
 def classify_business_role(author: str, text: str) -> dict[str, Any]:
     """Auditably classify business role while preventing false positives on 'seeking agent' posts."""
     author_clean = (author or "").strip()
@@ -232,7 +284,13 @@ def classify_business_role(author: str, text: str) -> dict[str, Any]:
             "needs_review": False,
         }
 
-    if SEEKING_AGENT_RE.search(body_clean) and not SELF_ROLE_RE.search(body_clean) and not AUTHOR_ROLE_RE.search(author_clean):
+    is_group_hdr = is_likely_group_header(author_clean)
+    has_author_role = False if is_group_hdr else bool(AUTHOR_ROLE_RE.search(author_clean))
+    has_self_role = bool(SELF_ROLE_RE.search(body_clean) or SIGNATURE_ROLE_RE.search(body_clean))
+    agency_net, _ = detect_agency_and_branch(combined)
+    has_service = bool(AGENT_SERVICE_RE.search(body_clean))
+
+    if SEEKING_AGENT_RE.search(body_clean) and not has_self_role and not has_author_role:
         return {
             "role_class": "direct_owner",
             "identity_quality": "ambiguous",
@@ -240,13 +298,17 @@ def classify_business_role(author: str, text: str) -> dict[str, Any]:
             "needs_review": True,
         }
 
+    if SEEKING_PROPERTY_RE.search(body_clean) and not (has_author_role or has_self_role or agency_net or re.search(r"\bbuyer\s+cari\b", body_clean, re.I)):
+        return {
+            "role_class": "unknown",
+            "identity_quality": "rejected",
+            "reasons": ["property_seeker_not_agent"],
+            "needs_review": False,
+        }
+
     is_direct_owner = bool(DIRECT_OWNER_RE.search(body_clean))
     is_developer = bool(DEVELOPER_RE.search(combined))
     is_office = bool(OFFICE_ENTITY_RE.search(combined))
-    agency_net, _ = detect_agency_and_branch(combined)
-    has_author_role = bool(AUTHOR_ROLE_RE.search(author_clean))
-    has_self_role = bool(SELF_ROLE_RE.search(body_clean) or SIGNATURE_ROLE_RE.search(body_clean))
-    has_service = bool(AGENT_SERVICE_RE.search(body_clean))
     has_inventory = bool(PROPERTY_INVENTORY_RE.search(body_clean))
 
     if has_author_role:
@@ -260,7 +322,7 @@ def classify_business_role(author: str, text: str) -> dict[str, Any]:
     if has_inventory:
         reasons.append("property_inventory_context")
 
-    if is_direct_owner and not (has_self_role or agency_net or has_service):
+    if is_direct_owner and not (has_self_role or agency_net):
         return {
             "role_class": "direct_owner",
             "identity_quality": "rejected",
@@ -288,8 +350,8 @@ def classify_business_role(author: str, text: str) -> dict[str, Any]:
 
     evidence_points = (
         (3 if (has_author_role or has_self_role) else 0)
-        + (2 if agency_net else 0)
-        + (2 if has_service else 0)
+        + (3 if agency_net else 0)
+        + (3 if has_service else 0)
         + (1 if has_inventory else 0)
     )
 

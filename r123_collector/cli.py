@@ -160,6 +160,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("--webhook-url", default=None, help="Optional downstream AI Call/Chatbot webhook URL.")
     p_exp.add_argument("--webhook-secret", default=None)
 
+    sub.add_parser("reclassify", parents=[common], help="Re-evaluate stored entities against current classifier & multi-offer rules.")
+
     p_pause = sub.add_parser("pause", parents=[common], help="Globally pause agent execution cleanly.")
     p_pause.add_argument("--reason", default="operator_requested")
     sub.add_parser("resume", parents=[common], help="Lift global pause and remove STOP file if present.")
@@ -279,7 +281,7 @@ def main(argv: list[str] | None = None) -> int:
                        GROUP_CONCAT(DISTINCT NULLIF(e.display_name, '')) AS entity_names,
                        GROUP_CONCAT(DISTINCT e.role_class) AS roles,
                        GROUP_CONCAT(DISTINCT e.identity_quality) AS qualities,
-                       (SELECT am.match_status FROM account_match am WHERE am.contact_id = cp.contact_id ORDER BY am.checked_at DESC LIMIT 1) AS r123_match_status
+                       (SELECT am.match_status FROM account_match am WHERE am.contact_id = cp.contact_id ORDER BY am.checked_at DESC, am.rowid DESC LIMIT 1) AS r123_match_status
                 FROM contact_point cp
                 LEFT JOIN entity_contact_claim ecc ON ecc.contact_id = cp.contact_id AND ecc.status != 'revoked'
                 LEFT JOIN entity e ON e.entity_id = ecc.entity_id
@@ -302,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
             ms = r["r123_match_status"] or "lookup_unavailable"
             roles = [x for x in (r["roles"] or "").split(",") if x]
             quals = [x for x in (r["qualities"] or "").split(",") if x]
-            if roles and all(rl in {"vendor", "direct_owner"} for rl in roles):
+            if (roles and all(rl in {"vendor", "direct_owner"} for rl in roles)) or (quals and all(q == "rejected" for q in quals)):
                 cat = "rejected_or_other"
             elif ms in {"known_individual_account", "known_inactive_account"}:
                 cat = "known_in_r123"
@@ -401,6 +403,13 @@ def main(argv: list[str] | None = None) -> int:
         except RuntimeError as exc:
             _emit({"error": str(exc)}, args.as_json)
             return EXIT_ERROR
+
+    if args.command == "reclassify":
+        idx_svc, _ = _load_index_if_configured(db, cfg)
+        resolver = EntityResolver(db, account_index=idx_svc)
+        res = resolver.reclassify_all_entities()
+        _emit(res, args.as_json)
+        return EXIT_OK
 
     if args.command == "pause":
         db.set_global_pause(True, args.reason)
