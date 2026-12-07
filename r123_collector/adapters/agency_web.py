@@ -80,8 +80,8 @@ async def fetch_agency_directory_posts(url: str, timeout_sec: float = 35.0) -> d
     return parse_agency_directory_html(body, final_url)
 
 
-def _slugify(val: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", (val or "").strip().lower()).strip("-")
+def _slugify(val: str, sep: str = "-") -> str:
+    return re.sub(r"[^a-z0-9]+", sep, (val or "").strip().lower()).strip(sep)
 
 
 def parse_agency_directory_json(raw_json: str, page_url: str) -> dict[str, Any]:
@@ -109,9 +109,9 @@ def parse_agency_directory_json(raw_json: str, page_url: str) -> dict[str, Any]:
             listings_raw = item.get("active_listing")
             listing_count = int(listings_raw) if isinstance(listings_raw, (int, float)) or (isinstance(listings_raw, str) and listings_raw.isdigit()) else None
             aid = item.get("agent_hq_id") or item.get("agentid") or _slugify(name)
-            branch_slug = _slugify(branch) or "indonesia"
-            biz_slug = _slugify(bizname or name) or str(aid)
-            profile_url = f"https://www.propnexplus.com/{branch_slug}/{biz_slug}"
+            branch_slug = _slugify(branch, sep="") or "indonesia"
+            biz_slug = _slugify(bizname or name, sep="_") or str(aid)
+            profile_url = f"https://propnexplus.com/{branch_slug}/{biz_slug}"
             clean_phone = _clean_digits(phone_raw)
             text = (
                 f"Saya agen properti PropNex {branch} ({title}). "

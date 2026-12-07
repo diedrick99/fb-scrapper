@@ -1,13 +1,12 @@
-"""Read-only sync & live cross-match against Rumah123 production master DB (brains on 43.157.210.9).
+"""Read-only sync & 4-level deep cross-match against Rumah123 production master DB (brains).
 
 Strictly enforces PostgreSQL `SET default_transaction_read_only = on;` on every query.
-Outputs:
-  1. Refreshes local SHA-256 exclusion index + manifest JSON (atomic replace).
-  2. Reloads the fresh index into collector.db via `r123-collect index`.
-  3. Writes formula-safe CSV `output/master-r123-match-latest.csv` categorizing every unique
-     scraped phone into: TRULY_NEW_VERIFIED_AGENT, TRULY_NEW_NEEDS_REVIEW,
-     WINBACK_EXPIRED_R123_AGENT, ACTIVE_R123_SUBSCRIBER, HOMEOWNER_IN_R123,
-     SHARED_NEW_CONTACT, or REJECTED_NOISE.
+4-Level Deduplication against 353,405 production agents + 140,645 homeowner leads:
+  Level 1: Exact normalized phone OR last-9-digit phone match (`agent_contact` + `homeowner_lead`).
+  Level 2: Exact email match (`agent_contact.email`) for agents using a 2nd phone number.
+  Level 3: Multi-word normalized full-name match (`agent_snapshot_current.agent_name`, >=2 words & >=10 chars)
+           to flag possible 2nd-phone existing R123 accounts separately (`POSSIBLE_R123_BY_NAME`).
+  Level 4: `STRICTLY_NEW_VERIFIED_AGENT` = 0 hits across phone, last-9-digits, email, multi-word name, AND homeowner_lead!
 """
 from __future__ import annotations
 
@@ -17,9 +16,9 @@ import hashlib
 import io
 import json
 import os
+import re
 import sqlite3
 import subprocess
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -53,7 +52,19 @@ def sanitize_csv_cell(value: Any) -> str:
     return s
 
 
-def _run_remote_psql_readonly(sql: str, timeout: int = 120) -> str:
+def _norm_name(raw: str) -> str:
+    cleaned = re.sub(r"\([^)]*\)", " ", raw or "")
+    cleaned = re.sub(r"[^a-zA-Z\s]", " ", cleaned).lower()
+    cleaned = re.sub(r"\b(pt|cv|bapak|ibu|pak|bu|h|hj|dr|drs|property|properti|agen|agent|broker)\b", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def _esc_sql(s: str) -> str:
+    return (s or "").replace("'", "''")
+
+
+def _run_remote_psql_readonly(sql: str, timeout: int = 150) -> str:
     if not SSH_HOST:
         raise RuntimeError("R123_MASTER_SSH_HOST is not set in environment or .env.")
     full_sql = "SET default_transaction_read_only = on;\n" + sql
@@ -72,53 +83,28 @@ def _run_remote_psql_readonly(sql: str, timeout: int = 120) -> str:
 
 
 def refresh_sha256_index(index_path: Path, meta_path: Path) -> dict[str, Any]:
-    """Fetch distinct normalized production agent phone SHA-256 hashes (no raw PII stored in index)."""
-    sql = r"""
-    SELECT DISTINCT encode(
-        digest(
-            CASE
-                WHEN regexp_replace(wa_phone, '\D', '', 'g') ~ '^0'
-                    THEN '62' || substr(regexp_replace(wa_phone, '\D', '', 'g'), 2)
-                ELSE regexp_replace(wa_phone, '\D', '', 'g')
-            END,
-            'sha256'
-        ),
-        'hex'
+    py_cmd = (
+        "sudo -n -u postgres psql -d brains -At -c "
+        "\"SET default_transaction_read_only = on; "
+        "SELECT DISTINCT CASE WHEN regexp_replace(wa_phone, '\\\\D', '', 'g') ~ '^0' "
+        "THEN '62' || substr(regexp_replace(wa_phone, '\\\\D', '', 'g'), 2) "
+        "ELSE regexp_replace(wa_phone, '\\\\D', '', 'g') END "
+        "FROM agent_contact WHERE wa_phone IS NOT NULL AND trim(wa_phone) != '' "
+        "AND COALESCE(source, '') NOT IN ('test_seed', 'waba_pilot_test');\" "
+        "| python3 -c \"import hashlib, sys; "
+        "hs = sorted({hashlib.sha256(l.strip().encode()).hexdigest() for l in sys.stdin if l.strip() and l.strip() != 'SET'}); "
+        "print('\\n'.join(hs))\""
     )
-    FROM agent_contact
-    WHERE wa_phone IS NOT NULL
-      AND trim(wa_phone) != ''
-      AND COALESCE(source, '') NOT IN ('test_seed', 'waba_pilot_test')
-    ORDER BY 1;
-    """
-    try:
-        raw_out = _run_remote_psql_readonly(sql, timeout=180)
-        hashes = [ln.strip().lower() for ln in raw_out.splitlines() if len(ln.strip()) == 64]
-    except RuntimeError:
-        # Fallback if pgcrypto digest() is unavailable: hash on remote python without printing raw phones over wire.
-        py_cmd = (
-            "sudo -n -u postgres psql -d brains -At -c "
-            "\"SET default_transaction_read_only = on; "
-            "SELECT DISTINCT CASE WHEN regexp_replace(wa_phone, '\\\\D', '', 'g') ~ '^0' "
-            "THEN '62' || substr(regexp_replace(wa_phone, '\\\\D', '', 'g'), 2) "
-            "ELSE regexp_replace(wa_phone, '\\\\D', '', 'g') END "
-            "FROM agent_contact WHERE wa_phone IS NOT NULL AND trim(wa_phone) != '' "
-            "AND COALESCE(source, '') NOT IN ('test_seed', 'waba_pilot_test');\" "
-            "| python3 -c \"import hashlib, sys; "
-            "hs = sorted({hashlib.sha256(l.strip().encode()).hexdigest() for l in sys.stdin if l.strip() and l.strip() != 'SET'}); "
-            "print('\\n'.join(hs))\""
-        )
-        proc = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", SSH_HOST, py_cmd],
-            text=True,
-            encoding="utf-8",
-            capture_output=True,
-            timeout=180,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError(f"Fallback SHA-256 index sync failed: {proc.stderr.strip()}")
-        hashes = [ln.strip().lower() for ln in proc.stdout.splitlines() if len(ln.strip()) == 64]
-
+    proc = subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", SSH_HOST, py_cmd],
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        timeout=180,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"SHA-256 index sync failed: {proc.stderr.strip()}")
+    hashes = [ln.strip().lower() for ln in proc.stdout.splitlines() if len(ln.strip()) == 64]
     if len(hashes) < 100_000:
         raise RuntimeError(f"Refusing to overwrite index: received only {len(hashes)} hashes.")
 
@@ -151,10 +137,10 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
                GROUP_CONCAT(DISTINCT NULLIF(e.display_name, '')) AS entity_names,
                GROUP_CONCAT(DISTINCT e.role_class) AS roles,
                GROUP_CONCAT(DISTINCT e.identity_quality) AS qualities,
+               MAX(e.declared_listing_count) AS declared_listing_count,
                (SELECT ea.alias_value FROM entity_contact_claim ecc2 JOIN entity_alias ea ON ea.entity_id = ecc2.entity_id WHERE ecc2.contact_id = cp.contact_id AND ea.alias_type = 'profile_url' LIMIT 1) AS profile_url,
                (SELECT sp.canonical_url FROM entity_contact_claim ecc3 JOIN post_observation po ON po.observation_id = ecc3.evidence_observation_id JOIN source_post sp ON sp.source_post_id = po.source_post_id WHERE ecc3.contact_id = cp.contact_id ORDER BY po.observed_at DESC LIMIT 1) AS sample_post_url,
                (SELECT COUNT(DISTINCT lo.offer_id) FROM entity_contact_claim ecc4 JOIN listing_offer lo ON lo.entity_id = ecc4.entity_id WHERE ecc4.contact_id = cp.contact_id) AS unique_offers,
-               MAX(e.declared_listing_count) AS declared_listing_count,
                (SELECT COUNT(DISTINCT po2.source_post_id) FROM entity_contact_claim ecc5 JOIN post_observation po2 ON po2.observation_id = ecc5.evidence_observation_id WHERE ecc5.contact_id = cp.contact_id) AS observed_posts,
                (SELECT MAX(lo2.price_idr) FROM entity_contact_claim ecc6 JOIN listing_offer lo2 ON lo2.entity_id = ecc6.entity_id WHERE ecc6.contact_id = cp.contact_id) AS max_price_idr,
                (SELECT GROUP_CONCAT(DISTINCT a.network_name) FROM entity_contact_claim ecc7 JOIN entity_agency_claim eac ON eac.entity_id = ecc7.entity_id JOIN agency a ON a.agency_id = eac.agency_id WHERE ecc7.contact_id = cp.contact_id) AS agencies
@@ -166,15 +152,27 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
         ORDER BY cp.created_at DESC
         """
     ).fetchall()
+
+    phone_emails: dict[str, str] = {}
+    for er in db.execute(
+        """
+        SELECT cp1.canonical_value AS phone, cp2.canonical_value AS email
+        FROM contact_point cp1
+        JOIN entity_contact_claim ecc1 ON ecc1.contact_id = cp1.contact_id
+        JOIN entity_contact_claim ecc2 ON ecc2.entity_id = ecc1.entity_id
+        JOIN contact_point cp2 ON cp2.contact_id = ecc2.contact_id AND cp2.contact_type = 'email'
+        WHERE cp1.contact_type IN ('mobile_id', 'landline_id')
+        """
+    ):
+        if er["phone"] not in phone_emails and er["email"]:
+            phone_emails[er["phone"]] = er["email"].strip().lower()
     db.close()
 
+    # Level 1: Phone + Last-9-digit match in chunks of 1,800
     clean_phones = [r["canonical_value"] for r in rows if r["canonical_value"] and r["canonical_value"].isdigit()]
     by_phone: dict[str, dict[str, Any]] = {}
-
-    # Batch in chunks of 1,500 phones to scale smoothly to 10,000+ rows.
-    chunk_size = 1500
-    for i in range(0, len(clean_phones), chunk_size):
-        chunk = clean_phones[i : i + chunk_size]
+    for i in range(0, len(clean_phones), 1800):
+        chunk = clean_phones[i : i + 1800]
         vals_sql = ",".join(f"('{p}')" for p in chunk)
         sql = f"""
         WITH input_phones(phone) AS (VALUES {vals_sql}),
@@ -184,67 +182,136 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
                     WHEN regexp_replace(wa_phone, '\\D', '', 'g') ~ '^0' THEN '62' || substr(regexp_replace(wa_phone, '\\D', '', 'g'), 2)
                     ELSE regexp_replace(wa_phone, '\\D', '', 'g')
                 END AS norm_phone,
+                right(regexp_replace(wa_phone, '\\D', '', 'g'), 9) AS last9,
                 agent_origin_id
             FROM agent_contact
             WHERE wa_phone IS NOT NULL AND trim(wa_phone) != ''
               AND COALESCE(source, '') NOT IN ('test_seed', 'waba_pilot_test')
         ),
         ho_norm AS (
-            SELECT DISTINCT
-                CASE
-                    WHEN regexp_replace(wa_phone, '\\D', '', 'g') ~ '^0' THEN '62' || substr(regexp_replace(wa_phone, '\\D', '', 'g'), 2)
-                    ELSE regexp_replace(wa_phone, '\\D', '', 'g')
-                END AS norm_phone
+            SELECT DISTINCT right(regexp_replace(wa_phone, '\\D', '', 'g'), 9) AS last9
             FROM homeowner_lead
-            WHERE wa_phone IS NOT NULL AND trim(wa_phone) != ''
+            WHERE wa_phone IS NOT NULL AND length(regexp_replace(wa_phone, '\\D', '', 'g')) >= 9
         ),
         matched_ac AS (
             SELECT DISTINCT ON (ip.phone)
                 ip.phone,
+                (ac.norm_phone = ip.phone) AS exact_phone_match,
                 ac.agent_origin_id,
                 sc.agent_name AS r123_name,
                 sc.city AS r123_city,
                 sc.agency_name AS r123_agency,
                 sc.has_active_subscription,
-                sc.is_active,
                 sc.is_homeowner,
                 sc.subscription_tier,
-                sc.subscription_expired_date,
-                sc.total_active_credits,
-                sc.leads_last_30d
+                sc.subscription_expired_date
             FROM input_phones ip
-            JOIN ac_norm ac ON ac.norm_phone = ip.phone
+            JOIN ac_norm ac ON ac.norm_phone = ip.phone OR (length(ip.phone) >= 9 AND ac.last9 = right(ip.phone, 9))
             LEFT JOIN agent_snapshot_current sc ON sc.agent_origin_id = ac.agent_origin_id
-            ORDER BY ip.phone, COALESCE(sc.has_active_subscription, FALSE) DESC, sc.agent_origin_id DESC
+            ORDER BY ip.phone, (ac.norm_phone = ip.phone) DESC, COALESCE(sc.has_active_subscription, FALSE) DESC, sc.agent_origin_id DESC
         )
         SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json) FROM (
             SELECT
                 ip.phone,
                 (ma.agent_origin_id IS NOT NULL) AS in_agent_contact,
+                ma.exact_phone_match,
                 ma.agent_origin_id,
                 ma.r123_name,
                 ma.r123_city,
                 ma.r123_agency,
                 ma.has_active_subscription,
-                ma.is_active,
                 ma.is_homeowner,
                 ma.subscription_tier,
                 ma.subscription_expired_date,
-                ma.total_active_credits,
-                ma.leads_last_30d,
-                (ho.norm_phone IS NOT NULL) AS in_homeowner_lead
+                (ho.last9 IS NOT NULL) AS in_homeowner_lead
             FROM input_phones ip
             LEFT JOIN matched_ac ma ON ma.phone = ip.phone
-            LEFT JOIN ho_norm ho ON ho.norm_phone = ip.phone
+            LEFT JOIN ho_norm ho ON length(ip.phone) >= 9 AND ho.last9 = right(ip.phone, 9)
         ) t;
         """
-        raw_json = _run_remote_psql_readonly(sql, timeout=120)
-        for item in json.loads(raw_json):
+        for item in json.loads(_run_remote_psql_readonly(sql, timeout=150)):
             by_phone[item["phone"]] = item
+
+    # Level 2 & 3: Check emails & multi-word full names ONLY for phones not already matched by Level 1
+    unmatched_emails: set[str] = set()
+    unmatched_names: set[str] = set()
+    for r in rows:
+        p = r["canonical_value"]
+        m = by_phone.get(p, {})
+        if m.get("in_agent_contact") or m.get("in_homeowner_lead"):
+            continue
+        em = phone_emails.get(p, "")
+        if em and "@" in em:
+            unmatched_emails.add(em)
+        nn = _norm_name(r["entity_names"] or "")
+        if len(nn) >= 10 and len(nn.split()) >= 2:
+            unmatched_names.add(nn)
+
+    by_email: dict[str, dict[str, Any]] = {}
+    email_list = sorted(unmatched_emails)
+    for i in range(0, len(email_list), 2000):
+        chunk = email_list[i : i + 2000]
+        vals = ",".join(f"('{_esc_sql(e)}')" for e in chunk)
+        sql_e = f"""
+        WITH in_e(em) AS (VALUES {vals})
+        SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json) FROM (
+            SELECT DISTINCT ON (in_e.em)
+                in_e.em AS email,
+                ac.agent_origin_id,
+                sc.agent_name AS r123_name,
+                sc.city AS r123_city,
+                sc.agency_name AS r123_agency,
+                sc.has_active_subscription,
+                sc.subscription_tier,
+                sc.subscription_expired_date
+            FROM in_e
+            JOIN agent_contact ac ON lower(trim(ac.email)) = in_e.em
+              AND COALESCE(ac.source, '') NOT IN ('test_seed', 'waba_pilot_test')
+            LEFT JOIN agent_snapshot_current sc ON sc.agent_origin_id = ac.agent_origin_id
+            ORDER BY in_e.em, COALESCE(sc.has_active_subscription, FALSE) DESC, ac.agent_origin_id DESC
+        ) t;
+        """
+        for item in json.loads(_run_remote_psql_readonly(sql_e, timeout=120)):
+            by_email[item["email"]] = item
+
+    by_name: dict[str, dict[str, Any]] = {}
+    name_list = sorted(unmatched_names)
+    for i in range(0, len(name_list), 2000):
+        chunk = name_list[i : i + 2000]
+        vals = ",".join(f"('{_esc_sql(n)}')" for n in chunk)
+        sql_n = f"""
+        WITH in_n(nn) AS (VALUES {vals}),
+        sc_norm AS (
+            SELECT
+                agent_origin_id, agent_name, city, agency_name, has_active_subscription,
+                subscription_tier, subscription_expired_date,
+                trim(regexp_replace(regexp_replace(lower(regexp_replace(agent_name, '\\([^)]*\\)', ' ', 'g')), '[^a-z\\s]', ' ', 'g'), '\\s+', ' ', 'g')) AS nn
+            FROM agent_snapshot_current
+            WHERE agent_name IS NOT NULL AND length(trim(agent_name)) >= 10
+        )
+        SELECT COALESCE(json_agg(row_to_json(t)), '[]'::json) FROM (
+            SELECT DISTINCT ON (in_n.nn)
+                in_n.nn AS norm_name,
+                sc.agent_origin_id,
+                sc.agent_name AS r123_name,
+                sc.city AS r123_city,
+                sc.agency_name AS r123_agency,
+                sc.has_active_subscription,
+                sc.subscription_tier,
+                sc.subscription_expired_date
+            FROM in_n
+            JOIN sc_norm sc ON sc.nn = in_n.nn
+            ORDER BY in_n.nn, COALESCE(sc.has_active_subscription, FALSE) DESC, sc.agent_origin_id DESC
+        ) t;
+        """
+        for item in json.loads(_run_remote_psql_readonly(sql_n, timeout=120)):
+            by_name[item["norm_name"]] = item
 
     counts = {
         "total_unique_phones": len(rows),
-        "TRULY_NEW_VERIFIED_AGENT": 0,
+        "STRICTLY_NEW_VERIFIED_AGENT": 0,
+        "POSSIBLE_R123_BY_EMAIL": 0,
+        "POSSIBLE_R123_BY_NAME": 0,
         "TRULY_NEW_NEEDS_REVIEW": 0,
         "WINBACK_EXPIRED_R123_AGENT": 0,
         "ACTIVE_R123_SUBSCRIBER": 0,
@@ -255,9 +322,11 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
 
     csv_cols = [
         "master_category",
+        "match_evidence",
         "phone_canonical",
         "whatsapp_url",
         "entity_names",
+        "email",
         "profile_url",
         "sample_post_url",
         "roles",
@@ -280,7 +349,12 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
 
     for r in rows:
         p = r["canonical_value"]
+        em = phone_emails.get(p, "")
+        nn = _norm_name(r["entity_names"] or "")
         m = by_phone.get(p, {})
+        em_m = by_email.get(em) if em else None
+        nm_m = by_name.get(nn) if (len(nn) >= 10 and len(nn.split()) >= 2) else None
+
         roles = [x for x in (r["roles"] or "").split(",") if x]
         quals = [x for x in (r["qualities"] or "").split(",") if x]
         is_shared = bool(r["is_shared_contact"])
@@ -289,7 +363,11 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
         )
         is_verified = "agent" in roles and "verified" in quals and not is_shared and not is_rejected
 
+        matched_meta = m
+        evidence = "no_match_in_r123_master"
+
         if m.get("in_agent_contact"):
+            evidence = "exact_phone_match" if m.get("exact_phone_match") else "last9_phone_match"
             if m.get("has_active_subscription"):
                 cat = "ACTIVE_R123_SUBSCRIBER"
             elif m.get("is_homeowner"):
@@ -297,14 +375,23 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
             else:
                 cat = "WINBACK_EXPIRED_R123_AGENT"
         elif m.get("in_homeowner_lead"):
+            evidence = "homeowner_lead_phone_match"
             cat = "HOMEOWNER_IN_R123"
+        elif em_m:
+            matched_meta = em_m
+            evidence = "email_match_second_phone"
+            cat = "POSSIBLE_R123_BY_EMAIL"
+        elif nm_m and is_verified:
+            matched_meta = nm_m
+            evidence = "exact_full_name_match_second_phone"
+            cat = "POSSIBLE_R123_BY_NAME"
         else:
             if is_shared:
                 cat = "SHARED_NEW_CONTACT"
             elif is_rejected:
                 cat = "REJECTED_NOISE"
             elif is_verified:
-                cat = "TRULY_NEW_VERIFIED_AGENT"
+                cat = "STRICTLY_NEW_VERIFIED_AGENT"
             else:
                 cat = "TRULY_NEW_NEEDS_REVIEW"
 
@@ -313,9 +400,11 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
         out_rows.append(
             {
                 "master_category": cat,
+                "match_evidence": evidence,
                 "phone_canonical": p,
                 "whatsapp_url": f"https://wa.me/{p}" if r["contact_type"] == "mobile_id" else "",
                 "entity_names": r["entity_names"] or "",
+                "email": em,
                 "profile_url": r["profile_url"] or "",
                 "sample_post_url": sample_url,
                 "roles": "; ".join(roles),
@@ -325,13 +414,13 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
                 "declared_listing_count": r["declared_listing_count"] if r["declared_listing_count"] is not None else "",
                 "observed_posts": r["observed_posts"] or 0,
                 "max_price_idr": r["max_price_idr"] or "",
-                "r123_agent_origin_id": m.get("agent_origin_id") or "",
-                "r123_name": (m.get("r123_name") or "").strip(),
-                "r123_city": m.get("r123_city") or "",
-                "r123_agency": m.get("r123_agency") or "",
-                "r123_has_active_subscription": m.get("has_active_subscription") if m.get("in_agent_contact") else "",
-                "r123_subscription_tier": m.get("subscription_tier") or "",
-                "r123_expired_date": m.get("subscription_expired_date") or "",
+                "r123_agent_origin_id": matched_meta.get("agent_origin_id") or "",
+                "r123_name": (matched_meta.get("r123_name") or "").strip(),
+                "r123_city": matched_meta.get("r123_city") or "",
+                "r123_agency": matched_meta.get("r123_agency") or "",
+                "r123_has_active_subscription": matched_meta.get("has_active_subscription") if matched_meta.get("agent_origin_id") else "",
+                "r123_subscription_tier": matched_meta.get("subscription_tier") or "",
+                "r123_expired_date": matched_meta.get("subscription_expired_date") or "",
                 "r123_in_homeowner_lead": bool(m.get("in_homeowner_lead")),
             }
         )
@@ -347,15 +436,30 @@ def cross_match_collector_vs_master(db_path: Path, out_csv: Path) -> dict[str, A
     tmp_csv.write_bytes(raw_bytes)
     os.replace(tmp_csv, out_csv)
 
+    # Also write a standalone ultra-clean CSV containing ONLY STRICTLY_NEW_VERIFIED_AGENT
+    strict_rows = [row for row in out_rows if row["master_category"] == "STRICTLY_NEW_VERIFIED_AGENT"]
+    strict_path = out_csv.with_name("strictly-new-verified-agents-latest.csv")
+    buf2 = io.StringIO()
+    w2 = csv.writer(buf2, quoting=csv.QUOTE_ALL, lineterminator="\r\n")
+    w2.writerow(csv_cols)
+    for row in strict_rows:
+        w2.writerow([sanitize_csv_cell(row.get(c, "")) for c in csv_cols])
+    raw2 = ("\ufeff" + buf2.getvalue()).encode("utf-8")
+    tmp2 = strict_path.with_name(f".{strict_path.name}.tmp.{os.getpid()}")
+    tmp2.write_bytes(raw2)
+    os.replace(tmp2, strict_path)
+
     return {
         "counts": counts,
         "csv_path": str(out_csv),
+        "strictly_new_csv_path": str(strict_path),
+        "strictly_new_count": len(strict_rows),
         "csv_sha256": hashlib.sha256(raw_bytes).hexdigest(),
     }
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Read-only sync & live cross-match vs Rumah123 production brains DB.")
+    parser = argparse.ArgumentParser(description="Read-only sync & 4-level deep cross-match vs Rumah123 production brains DB.")
     parser.add_argument("--skip-index-refresh", action="store_true")
     parser.add_argument("--out-csv", default=str(DEFAULT_OUT_CSV))
     args = parser.parse_args()
@@ -363,7 +467,6 @@ def main() -> int:
     result: dict[str, Any] = {}
     if not args.skip_index_refresh:
         result["index_refresh"] = refresh_sha256_index(DEFAULT_INDEX, DEFAULT_META)
-        # Reload fresh index into collector.db via CLI
         cli_exe = Path(r"C:\Users\diedr\fb-scrapper\.venv\Scripts\r123-collect.exe")
         if cli_exe.exists():
             proc = subprocess.run(
