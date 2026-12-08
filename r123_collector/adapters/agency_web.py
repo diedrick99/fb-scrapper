@@ -61,6 +61,7 @@ CORPORATE_HOTLINE_DIGITS = {
     "6281351918989",   # Mirailand HQ
     "6281210104537",   # Aset Property HQ/Admin
     "622287783232",    # StockRumah office landline
+    "62817787111",     # Xavier Marks HQ
 }
 
 
@@ -137,6 +138,14 @@ async def fetch_agency_directory_posts(url: str, timeout_sec: float = 35.0) -> d
         final_url = str(resp.url)
         content_type = (resp.headers.get("content-type") or "").lower()
 
+    if (
+        "text/x-vcard" in content_type
+        or (
+            "xaviermarks.com" in urlparse(final_url).netloc.lower()
+            and "/qr/getvcard" in urlparse(final_url).path.lower()
+        )
+    ):
+        return parse_xaviermarks_vcard(body, final_url)
     if (
         "application/json" in content_type
         or urlparse(final_url).netloc.lower()
@@ -1387,6 +1396,207 @@ def _parse_generic_profile_or_cards(soup: BeautifulSoup, page_url: str, brand: s
     ]
 
 
+def _parse_raywhite_office_html(soup: BeautifulSoup, page_url: str) -> list[dict[str, Any]]:
+    """Parse all Marketing Executive cards from a public Ray White Indonesia office page (/office/<id>/...)."""
+    title_raw = soup.title.get_text(" ", strip=True) if soup.title else ""
+    h1 = soup.select_one("h1")
+    office_name = (h1.get_text(" ", strip=True) if h1 else "") or title_raw
+    office_name = re.sub(r"\s*[-|]\s*Ray White Indonesia.*$", "", office_name, flags=re.I).strip() or "Ray White Indonesia"
+
+    messages: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for card in soup.select(".card"):
+        a_title = card.select_one("h5.card-title a[href*='/agent/']") or card.select_one("a[href*='/agent/']")
+        if not a_title:
+            continue
+        name = re.sub(r"\s+", " ", a_title.get_text(" ", strip=True)).strip()
+        if not name or name in {"-", "--"} or len(name) < 2:
+            continue
+        href = (a_title.get("href") or "").strip()
+        profile_url = urljoin(page_url, href)
+        m_id = re.search(r"/agent/(\d+)", profile_url)
+        agent_id = m_id.group(1) if m_id else _slugify(name)
+        if agent_id in seen_ids:
+            continue
+
+        # Extract individual mobile phone from card tel:/wa.me links (skip HQ & non-mobile office landlines)
+        cleaned_phone = ""
+        for a_tel in card.select("a[href^='tel:'], a[href*='wa.me'], a[href*='whatsapp.com']"):
+            th = (a_tel.get("href") or "").strip()
+            m_wa = re.search(r"(?:wa\.me/|phone=)(\+?[\d]+)", th, re.I)
+            raw_p = m_wa.group(1) if m_wa else th.replace("tel:", "")
+            cand = _clean_digits(raw_p)
+            if cand.startswith("628") and _is_usable_agent_phone(cand):
+                cleaned_phone = cand
+                break
+        if not cleaned_phone:
+            continue
+
+        seen_ids.add(agent_id)
+        branch_el = card.select_one("a[href*='/office/']")
+        branch = re.sub(r"\s+", " ", branch_el.get_text(" ", strip=True)).strip() if branch_el else office_name
+        if not branch:
+            branch = office_name
+
+        email = ""
+        a_mail = card.select_one("a[href^='mailto:']")
+        if a_mail:
+            em = (a_mail.get("href") or "").replace("mailto:", "").split("?")[0].strip()
+            if em and "@" in em and "corporate.rwi@raywhite.co.id" not in em.lower():
+                email = em
+
+        links = [{"text": "WhatsApp", "url": f"https://wa.me/{cleaned_phone}"}]
+        if email:
+            links.append({"text": "Email", "url": f"mailto:{email}"})
+
+        text_parts = [
+            f"Saya agen properti Ray White ({branch}).",
+            f"Kantor: {branch}.",
+            "Dijual dan disewakan properti rumah, tanah, apartemen, ruko, komersial.",
+            f"WA: {cleaned_phone}",
+        ]
+        if email:
+            text_parts.append(f"Email: {email}")
+
+        messages.append(
+            {
+                "author": name,
+                "author_platform_id": f"raywhite:{agent_id}",
+                "profile_url": profile_url,
+                "post_url": profile_url,
+                "published_at_raw": "",
+                "text": " ".join(text_parts),
+                "links": links,
+                "declared_listing_count": None,
+            }
+        )
+    return messages
+
+
+def parse_xaviermarks_directory_html(html: str, page_url: str) -> dict[str, dict[str, Any]]:
+    """Parse Xavier Marks /agent/?page=N directory cards into slug -> {name, branch, declared_listing_count, profile_url}."""
+    soup = BeautifulSoup(html, "html.parser")
+    out: dict[str, dict[str, Any]] = {}
+    for card in soup.select(".agent-card-content"):
+        a_el = card.select_one("h3.agent-name a[href], a[href]")
+        if not a_el:
+            continue
+        profile_url = urljoin(page_url, (a_el.get("href") or "").strip())
+        slug = urlparse(profile_url).path.strip("/").lower()
+        if not slug or "/" in slug:
+            continue
+        name = re.sub(r"\s+", " ", a_el.get_text(" ", strip=True)).strip()
+        comp_el = card.select_one(".agent-company")
+        branch = re.sub(r"\s+", " ", comp_el.get_text(" ", strip=True)).strip() if comp_el else "Xavier Marks Indonesia"
+        cnt_el = card.select_one(".agent-listing-count")
+        cnt_digits = re.sub(r"\D", "", cnt_el.get_text(strip=True)) if cnt_el else ""
+        listing_count = int(cnt_digits) if cnt_digits else None
+        out[slug] = {
+            "name": name,
+            "branch": branch or "Xavier Marks Indonesia",
+            "declared_listing_count": listing_count,
+            "profile_url": profile_url,
+        }
+    return out
+
+
+def parse_xaviermarks_vcard(
+    raw_text: str,
+    page_url: str,
+    dir_meta: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Parse a public Xavier Marks /qr/getvcard?id=<N> vCard response into standard message dicts."""
+    text = raw_text or ""
+    if "BEGIN:VCARD" not in text[:120]:
+        return {
+            "url": page_url,
+            "title": "Xavier Marks empty vCard",
+            "visible_article_count": 0,
+            "messages": [],
+            "discovered_groups": [],
+        }
+
+    block = text.split("END:VCARD", 1)[0]
+    fields: dict[str, str] = {}
+    for line in block.splitlines():
+        if ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        key = k.split(";", 1)[0].strip().upper()
+        if key not in fields and v.strip():
+            fields[key] = v.strip()
+
+    def _unescape(val: str) -> str:
+        return val.replace(r"\,", ",").replace(r"\:", ":").replace(r"\;", ";").strip()
+
+    fn_raw = _unescape(fields.get("FN", ""))
+    name = re.sub(r"^XM[\s\-]+", "", fn_raw, flags=re.I).strip()
+    if not name and fields.get("N"):
+        n_first = _unescape(fields["N"].split(";", 1)[0])
+        name = re.sub(r"^XM[\s\-]+", "", n_first, flags=re.I).strip()
+    name = re.sub(r"\s+", " ", name).strip()
+
+    tel_raw = _unescape(fields.get("TEL", ""))
+    cleaned_phone = _clean_digits(tel_raw)
+    if not name or len(name) < 2 or not cleaned_phone.startswith("628") or not _is_usable_agent_phone(cleaned_phone):
+        return {
+            "url": page_url,
+            "title": name or "Xavier Marks",
+            "visible_article_count": 0,
+            "messages": [],
+            "discovered_groups": [],
+        }
+
+    email = _unescape(fields.get("EMAIL", ""))
+    if "@" not in email or email.lower() in {"office@xaviermarks.com", "info@xaviermarks.com"}:
+        email = ""
+
+    prof_raw = _unescape(fields.get("URL", ""))
+    profile_url = prof_raw if prof_raw.startswith("http") else page_url
+    slug = urlparse(profile_url).path.strip("/").lower()
+    meta = (dir_meta or {}).get(slug, {})
+    branch = str(meta.get("branch") or "Xavier Marks Indonesia").strip()
+    if not branch.lower().startswith("xavier marks"):
+        branch = f"Xavier Marks {branch}".strip()
+    listing_count = meta.get("declared_listing_count")
+
+    m_vid = re.search(r"[?&]id=(\d+)", page_url)
+    agent_key = m_vid.group(1) if m_vid else (slug or _slugify(name))
+
+    links = [{"text": "WhatsApp", "url": f"https://wa.me/{cleaned_phone}"}]
+    if email:
+        links.append({"text": "Email", "url": f"mailto:{email}"})
+
+    text_parts = [
+        f"Saya agen properti Xavier Marks ({branch}).",
+        f"Kantor: {branch}.",
+        "Dijual dan disewakan properti rumah, tanah, apartemen, ruko, komersial.",
+        f"WA: {cleaned_phone}",
+    ]
+    if email:
+        text_parts.append(f"Email: {email}")
+    if listing_count is not None:
+        text_parts.append(f"Total Listing: {listing_count} properti.")
+
+    msg = {
+        "author": name,
+        "author_platform_id": f"xaviermarks:{agent_key}",
+        "profile_url": profile_url,
+        "post_url": profile_url,
+        "published_at_raw": "",
+        "text": " ".join(text_parts),
+        "links": links,
+        "declared_listing_count": listing_count,
+    }
+    return {
+        "url": page_url,
+        "title": f"{name} - {branch}",
+        "visible_article_count": 1,
+        "messages": [msg],
+        "discovered_groups": [],
+    }
+
+
 def parse_agency_directory_html(html: str, page_url: str) -> dict[str, Any]:
     """Deterministically parse public agency/agent directory HTML (site-specific + generic fallback)."""
     host = urlparse(page_url).netloc.lower()
@@ -1469,6 +1679,10 @@ def parse_agency_directory_html(html: str, page_url: str) -> dict[str, Any]:
         messages = _parse_generic_profile_or_cards(soup, page_url, "ERA Nusa", "Samarinda")
     elif "mirailand.id" in host and "/agents/" in path:
         messages = _parse_mirailand_profile_html(soup, page_url)
+    elif "raywhite.co.id" in host and "/office/" in path:
+        messages = _parse_raywhite_office_html(soup, page_url)
+    elif "xaviermarks.com" in host and "/qr/getvcard" in path:
+        return parse_xaviermarks_vcard(html, page_url)
     else:
         cards = soup.select(".agent-card, .listing-card, article, [data-agent-card]")
         if cards:

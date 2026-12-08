@@ -11,7 +11,12 @@ import pytest
 from playwright.async_api import async_playwright
 
 from r123_collector.account_index import AccountIndexError, AccountIndexService
-from r123_collector.adapters.agency_web import parse_agency_directory_html, parse_agency_directory_json
+from r123_collector.adapters.agency_web import (
+    parse_agency_directory_html,
+    parse_agency_directory_json,
+    parse_xaviermarks_directory_html,
+    parse_xaviermarks_vcard,
+)
 from r123_collector.adapters.facebook import read_facebook_snapshot
 from r123_collector.config import AccountIndexConfig, AppConfig
 from r123_collector.db import (
@@ -753,6 +758,67 @@ def test_wave3_era_ljhooker_remax_arebi_parsers() -> None:
     assert len(sk["messages"]) == 1
     assert len(sk["messages"][0]["links"]) == 1
     assert sk["messages"][0]["links"][0]["url"] == "https://wa.me/62811766111"
+
+    rw_html = """
+    <html><head><title>Ray White Diponegoro Surabaya</title></head><body>
+      <div class="card">
+        <a href="https://www.raywhite.co.id/agent/23256/agus-kristiawan"><img src="avatar.jpg" alt="Agus"/></a>
+        <h5 class="card-title"><a href="https://www.raywhite.co.id/agent/23256/agus-kristiawan">Agus Kristiawan</a></h5>
+        <a href="www.raywhite.co.id/office/51/ray-white-diponegoro-surabaya">Ray White Diponegoro Surabaya</a>
+        <a href="tel:628155176338">08155176338</a>
+        <a href="mailto:agus.rwdipo@gmail.com">agus.rwdipo[at]gmail.com</a>
+      </div>
+      <div class="card">
+        <h5 class="card-title"><a href="https://www.raywhite.co.id/agent/28018/-">-</a></h5>
+        <a href="tel:"></a>
+      </div>
+      <div class="card">
+        <h5 class="card-title"><a href="https://www.raywhite.co.id/agent/1/hq">Ray White HQ</a></h5>
+        <a href="tel:622127889777">02127889777</a>
+        <a href="mailto:corporate.rwi@raywhite.co.id">corporate</a>
+      </div>
+    </body></html>
+    """
+    rw = parse_agency_directory_html(rw_html, "https://www.raywhite.co.id/office/51/x")
+    assert len(rw["messages"]) == 1
+    assert rw["messages"][0]["author"] == "Agus Kristiawan"
+    assert rw["messages"][0]["profile_url"] == "https://www.raywhite.co.id/agent/23256/agus-kristiawan"
+    assert rw["messages"][0]["links"][0]["url"] == "https://wa.me/628155176338"
+    assert rw["messages"][0]["links"][1]["url"] == "mailto:agus.rwdipo@gmail.com"
+    assert "Ray White Diponegoro Surabaya" in rw["messages"][0]["text"]
+
+    xm_dir_html = """
+    <div class="agent-card-content">
+      <h3 class="agent-name"><a href="https://www.xaviermarks.com/rhesa">Stefanus Rhesa Rahardja</a></h3>
+      <div class="agent-details"><p class="agent-company">Xavier Marks<br/>Nyaman</p></div>
+      <div class="agent-listing-stat"><p class="agent-listing-count">27</p></div>
+    </div>
+    """
+    xm_meta = parse_xaviermarks_directory_html(xm_dir_html, "https://www.xaviermarks.com/agent/?page=1")
+    assert xm_meta["rhesa"]["branch"] == "Xavier Marks Nyaman"
+    assert xm_meta["rhesa"]["declared_listing_count"] == 27
+
+    xm_vcard = (
+        "BEGIN:VCARD\nVERSION:3.0\n"
+        "N:STEFANUS RHESA RAHARDJA\\,IR;XM;;;\n"
+        "FN:XM STEFANUS RHESA RAHARDJA\\,IR\n"
+        "TEL:82132835970\n"
+        "EMAIL:rhesa.xmny@gmail.com\n"
+        "URL:https\\://www.xaviermarks.com/rhesa\n"
+        "TITLE:Xaviermarks Agent\nEND:VCARD\n<!DOCTYPE HTML><html></html>"
+    )
+    xm = parse_xaviermarks_vcard(xm_vcard, "https://www.xaviermarks.com/qr/getvcard?id=5000", dir_meta=xm_meta)
+    assert len(xm["messages"]) == 1
+    assert xm["messages"][0]["author"] == "STEFANUS RHESA RAHARDJA,IR"
+    assert xm["messages"][0]["profile_url"] == "https://www.xaviermarks.com/rhesa"
+    assert xm["messages"][0]["declared_listing_count"] == 27
+    assert xm["messages"][0]["links"][0]["url"] == "https://wa.me/6282132835970"
+    assert xm["messages"][0]["links"][1]["url"] == "mailto:rhesa.xmny@gmail.com"
+    assert "Xavier Marks Nyaman" in xm["messages"][0]["text"]
+
+    xm_hq_vcard = "BEGIN:VCARD\nFN:XM HQ\nTEL:+62817787111\nEND:VCARD"
+    assert parse_xaviermarks_vcard(xm_hq_vcard, "https://www.xaviermarks.com/qr/getvcard?id=99")["messages"] == []
+    assert parse_xaviermarks_vcard("Something Wrong !!!", "https://www.xaviermarks.com/qr/getvcard?id=1")["messages"] == []
 
 
 
